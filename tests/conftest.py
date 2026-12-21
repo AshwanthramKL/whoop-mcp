@@ -69,10 +69,16 @@ def whoop_access_token(request, monkeypatch):
     def _fake_get_valid_access_token(self):
         return "test-access-token"
 
+    async def _fake_get_valid_access_token_async(self):
+        return "test-access-token"
+
+    async def _fake_force_refresh_access_token_async(self, *, failed_token=None):
+        return None
+
     def _fake_get_token_info(self):
         return {
             "status": "valid",
-            "expires_at": "2099-01-01T00:00:00",
+            "expires_at": "2099-01-01T00:00:00+00:00",
             "token_type": "Bearer",
             "has_refresh_token": True,
         }
@@ -80,9 +86,20 @@ def whoop_access_token(request, monkeypatch):
     def _fake_init(self):
         self.storage_path = "/tmp/whoop-test-tokens.json"
         self.key_file = "/tmp/whoop-test-key"
+        self._refresh_lock = None
 
     monkeypatch.setattr(
         auth_manager.TokenManager, "get_valid_access_token", _fake_get_valid_access_token
+    )
+    monkeypatch.setattr(
+        auth_manager.TokenManager,
+        "get_valid_access_token_async",
+        _fake_get_valid_access_token_async,
+    )
+    monkeypatch.setattr(
+        auth_manager.TokenManager,
+        "force_refresh_access_token_async",
+        _fake_force_refresh_access_token_async,
     )
     monkeypatch.setattr(auth_manager.TokenManager, "get_token_info", _fake_get_token_info)
     monkeypatch.setattr(auth_manager.TokenManager, "__init__", _fake_init)

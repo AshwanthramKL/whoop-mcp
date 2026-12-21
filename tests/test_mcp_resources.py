@@ -28,8 +28,9 @@ def tmp_store(tmp_path: Path, monkeypatch) -> WhoopStore:
 
 
 async def _read_resource(uri: str) -> str:
-    r = await server.mcp._resource_manager.get_resource(uri)
-    return await r.read()
+    contents = await server.mcp.read_resource(uri)
+    first = next(iter(contents))
+    return str(first.content)
 
 
 @pytest.mark.asyncio
@@ -90,3 +91,51 @@ async def test_sync_runs_resource(tmp_store: WhoopStore):
     data = json.loads(body)
     assert isinstance(data, list)
     assert len(data) == 2
+
+
+@pytest.mark.asyncio
+async def test_analytics_and_notes_resources(tmp_store: WhoopStore):
+    raw = {
+        "id": 7,
+        "start": "2026-04-20T01:00:00Z",
+        "end": "2026-04-20T18:00:00Z",
+        "timezone_offset": "+05:30",
+        "updated_at": "2026-04-20T18:05:00Z",
+        "score_state": "SCORED",
+        "step_count": 7654,
+        "score": {
+            "strain": 9.5,
+            "kilojoule": 6000.0,
+            "average_heart_rate": 64,
+            "max_heart_rate": 140,
+        },
+    }
+    flat = {
+        "id": 7,
+        "start_utc": raw["start"],
+        "end_utc": raw["end"],
+        "start_local": "2026-04-20T06:30:00+05:30",
+        "end_local": "2026-04-20T23:30:00+05:30",
+        "timezone_offset": "+05:30",
+        "score_state": "SCORED",
+        "strain": 9.5,
+        "avg_hr_bpm": 64,
+        "max_hr_bpm": 140,
+        "calories": 1434,
+        "step_count": 7654,
+    }
+    tmp_store.upsert_records("cycles", [(raw, flat)])
+
+    today_data = json.loads(await _read_resource("whoop://analytics/today"))
+    assert today_data["date"] == "2026-04-20"
+    assert today_data["cycle"]["step_count"] == 7654
+
+    trends_data = json.loads(await _read_resource("whoop://analytics/trends/30"))
+    assert trends_data["window"]["days"] == 30
+
+    bad_trends = json.loads(await _read_resource("whoop://analytics/trends/notanint"))
+    assert bad_trends["error"]["code"] == "VALIDATION_ERROR"
+
+    note_md = await _read_resource("whoop://notes/daily/2026-04-20")
+    assert "whoop_steps: 7654" in note_md
+    assert "<!-- whoop-mcp:start -->" in note_md

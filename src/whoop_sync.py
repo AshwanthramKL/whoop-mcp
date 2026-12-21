@@ -30,14 +30,14 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from whoop_client import WhoopAPIError, WhoopClient
 from whoop_models import BodyMeasurement, Cycle, Profile, Recovery, Sleep, Workout, _Base
 from whoop_store import WhoopStore
 
-__all__ = ["DEFAULT_RESOURCES", "EARLIEST_DATE", "run_sync"]
+__all__ = ["DEFAULT_RESOURCES", "EARLIEST_DATE", "INCREMENTAL_LOOKBACK", "run_sync"]
 
 DEFAULT_RESOURCES = (
     "cycles",
@@ -51,6 +51,10 @@ DEFAULT_RESOURCES = (
 # Anything earlier than this is before WHOOP's product launch; safe as an
 # "epoch" for full syncs.
 EARLIEST_DATE = "2010-01-01T00:00:00Z"
+
+# Lookback buffer subtracted from stored MAX(updated_at) on incremental syncs
+# so retroactively logged/edited workouts or rescored sleeps are picked up.
+INCREMENTAL_LOOKBACK = timedelta(hours=48)
 
 logger = logging.getLogger("whoop_sync")
 if not logger.handlers:
@@ -69,11 +73,11 @@ def _log(event: str, **fields: Any) -> None:
 
 
 def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _default_since() -> str:
-    dt = datetime.now(timezone.utc) - timedelta(days=90)
+    dt = datetime.now(UTC) - timedelta(days=90)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
@@ -91,6 +95,16 @@ _SNAPSHOT_RESOURCES: dict[str, tuple[str, type[_Base], str]] = {
 }
 
 
+def _parse_iso_utc(value: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _resolve_since(
     store: WhoopStore,
     resource: str,
@@ -103,13 +117,19 @@ def _resolve_since(
         return EARLIEST_DATE
     if override_since:
         return override_since
-    # Incremental: use the stored max updated_at as the cursor if we have one.
-    # Snapshot resources don't use a since cursor.
+    # Incremental: subtract a lookback buffer from MAX(updated_at) so late
+    # edits/rescores are caught. The store's updated_at guard keeps this
+    # idempotent. Snapshot resources don't use a since cursor.
     if resource in _LIST_RESOURCES:
         table = _LIST_RESOURCES[resource][2]
         cursor = store.get_max_updated_at(table)
         if cursor:
-            return cursor
+            parsed = _parse_iso_utc(cursor)
+            if parsed is None:
+                return cursor
+            earliest_dt = datetime(2010, 1, 1, tzinfo=UTC)
+            buffered = max(parsed - INCREMENTAL_LOOKBACK, earliest_dt)
+            return buffered.strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return _default_since()
     return None
 
@@ -120,6 +140,7 @@ async def _sync_list_resource(
     store: WhoopStore,
     client: WhoopClient,
     since: str | None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Fetch + upsert one list resource. Always returns a dict describing the outcome."""
     t0 = time.monotonic()
@@ -138,7 +159,7 @@ async def _sync_list_resource(
                 continue
             pairs.append((raw, flat))
 
-        upserted = store.upsert_records(table, pairs)
+        upserted = store.upsert_records(table, pairs, force=force)
         cursor_after = store.get_max_updated_at(table)
         store.finish_sync_run(
             run_id,
@@ -275,6 +296,7 @@ async def run_sync(
     full: bool = False,
     since: str | None = None,
     resources: list[str] | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Run a sync pass, populate the store, and return a per-resource summary.
 
@@ -288,6 +310,9 @@ async def run_sync(
             resources. Ignored for snapshot resources.
         resources: explicit list of resource names. ``None`` means
             :data:`DEFAULT_RESOURCES`.
+        force: if True, bypass the store's ``updated_at`` staleness guard
+            so historical rows pick up newly added upstream fields even if
+            ``updated_at`` did not change.
     """
     store.init_schema()
     targets = list(resources) if resources is not None else list(DEFAULT_RESOURCES)
@@ -307,7 +332,7 @@ async def run_sync(
         if name in _LIST_RESOURCES:
             since_for = _resolve_since(store, name, full=full, override_since=since)
             return name, await _sync_list_resource(
-                name, store=store, client=client, since=since_for
+                name, store=store, client=client, since=since_for, force=force
             )
         return name, await _sync_snapshot_resource(name, store=store, client=client)
 

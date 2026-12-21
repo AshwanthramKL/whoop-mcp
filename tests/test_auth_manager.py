@@ -8,7 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -77,16 +77,40 @@ class TestTokenManager(unittest.TestCase):
         self.assertEqual(loaded_tokens["refresh_token"], test_tokens["refresh_token"])
 
     def test_token_expiration_check(self):
-        """Test token expiration checking"""
+        """Test token expiration checking (UTC-aware and legacy naive)."""
         tm = TokenManager()
 
-        # Create expired token
-        expired_token = {"expires_at": (datetime.now() - timedelta(hours=1)).isoformat()}
+        # UTC-aware expired / valid tokens
+        expired_token = {"expires_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat()}
         self.assertTrue(tm.is_token_expired(expired_token))
 
-        # Create valid token
-        valid_token = {"expires_at": (datetime.now() + timedelta(hours=1)).isoformat()}
+        valid_token = {"expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}
         self.assertFalse(tm.is_token_expired(valid_token))
+
+        # Legacy naive local timestamps remain compatible
+        naive_valid = {"expires_at": (datetime.now() + timedelta(hours=1)).isoformat()}
+        self.assertFalse(tm.is_token_expired(naive_valid))
+        naive_expired = {"expires_at": (datetime.now() - timedelta(hours=1)).isoformat()}
+        self.assertTrue(tm.is_token_expired(naive_expired))
+
+    def test_save_tokens_stores_utc_aware_and_mode_600(self):
+        """Tokens are written atomically with mode 0o600 and UTC-aware timestamps."""
+        tm = TokenManager()
+        tm.save_tokens(
+            {
+                "access_token": "tok_a",
+                "refresh_token": "tok_r",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            }
+        )
+        mode = os.stat(self.token_path).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+        loaded = tm.load_tokens()
+        expires_at = datetime.fromisoformat(loaded["expires_at"])
+        created_at = datetime.fromisoformat(loaded["created_at"])
+        self.assertIsNotNone(expires_at.tzinfo)
+        self.assertIsNotNone(created_at.tzinfo)
 
     def test_no_tokens_scenario(self):
         """Test behavior when no tokens exist"""
@@ -103,7 +127,7 @@ class TestTokenManager(unittest.TestCase):
     @patch.dict(os.environ, {"WHOOP_CLIENT_ID": "test_cid", "WHOOP_CLIENT_SECRET": "test_secret"})
     @patch("auth_manager.WHOOP_CLIENT_ID", "test_cid")
     @patch("auth_manager.WHOOP_CLIENT_SECRET", "test_secret")
-    @patch("requests.post")
+    @patch("auth_manager.httpx.post")
     def test_token_refresh(self, mock_post):
         """Test token refresh functionality"""
         # Mock successful refresh response

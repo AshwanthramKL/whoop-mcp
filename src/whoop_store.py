@@ -43,14 +43,14 @@ import os
 import sqlite3
 import threading
 from collections.abc import Iterable, Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 __all__ = ["RECORD_TABLES", "SCHEMA_VERSION", "SNAPSHOT_TABLES", "WhoopStore"]
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Tables holding time-indexed records (one row per WHOOP record).
 RECORD_TABLES = ("cycles", "recoveries", "sleeps", "workouts")
@@ -65,7 +65,7 @@ logger = logging.getLogger("whoop_store")
 
 
 def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class WhoopStore:
@@ -188,7 +188,72 @@ class WhoopStore:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_sync_runs_started_at ON sync_runs(started_at)"
                 )
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+            if 0 < current_version < 2:
+                updated = self.recompute_flat_json()
+                logger.info(
+                    "migrated schema v%s -> v%s: re-flattened %d rows",
+                    current_version,
+                    SCHEMA_VERSION,
+                    updated,
+                )
+
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def recompute_flat_json(self) -> int:
+        """Re-flatten every cached ``raw_json`` row through current Pydantic models.
+
+        Used during schema migrations so derived fields (such as
+        ``start_local`` / ``end_local`` or newly added flattened keys)
+        are populated offline without re-hitting the WHOOP API. Rows
+        whose ``raw_json`` cannot be parsed or validated are skipped so
+        synthetic/corrupt rows never break migration.
+        """
+        from whoop_models import (
+            BodyMeasurement,
+            Cycle,
+            Profile,
+            Recovery,
+            Sleep,
+            Workout,
+            _Base,
+        )
+
+        model_by_table: dict[str, type[_Base]] = {
+            "cycles": Cycle,
+            "recoveries": Recovery,
+            "sleeps": Sleep,
+            "workouts": Workout,
+            "profile_snapshots": Profile,
+            "body_measurements": BodyMeasurement,
+        }
+
+        updated = 0
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                for table, model_cls in model_by_table.items():
+                    rows = conn.execute(f"SELECT id, raw_json, flat_json FROM {table}").fetchall()
+                    for row in rows:
+                        try:
+                            raw = json.loads(row["raw_json"])
+                            if not isinstance(raw, dict):
+                                continue
+                            flat = model_cls.model_validate(raw).flatten()
+                        except Exception:
+                            continue
+                        new_blob = (
+                            json.dumps(flat, default=str, sort_keys=True)
+                            if table in SNAPSHOT_TABLES
+                            else json.dumps(flat, default=str)
+                        )
+                        if new_blob != row["flat_json"]:
+                            conn.execute(
+                                f"UPDATE {table} SET flat_json = ? WHERE id = ?",
+                                (new_blob, row["id"]),
+                            )
+                            updated += 1
+        return updated
 
     # ----- record upsert (staleness-aware) -----
 
@@ -196,12 +261,18 @@ class WhoopStore:
         self,
         table: str,
         rows: Iterable[tuple[dict[str, Any], dict[str, Any]]],
+        *,
+        force: bool = False,
     ) -> int:
         """Insert or replace records, honoring the ``updated_at`` staleness guard.
 
         Each item is a ``(raw_dict, flat_dict)`` tuple. ``raw_dict`` must
         include ``id`` (or ``cycle_id`` for recoveries, which are keyed on
         the parent cycle) and ``updated_at``.
+
+        When ``force=True``, the ``updated_at`` staleness guard is bypassed
+        so historical rows can pick up newly added upstream fields (such as
+        ``step_count``) even if WHOOP did not advance ``updated_at``.
 
         Returns the number of rows that actually changed (new insertions
         + replacements). Rows skipped because their ``updated_at`` was
@@ -230,12 +301,13 @@ class WhoopStore:
                         )
                         continue
 
-                    # Staleness guard: skip if existing row has >= updated_at.
-                    existing = conn.execute(
-                        f"SELECT updated_at FROM {table} WHERE id = ?", (pk_s,)
-                    ).fetchone()
-                    if existing is not None and existing["updated_at"] >= updated_at:
-                        continue
+                    if not force:
+                        # Staleness guard: skip if existing row has >= updated_at.
+                        existing = conn.execute(
+                            f"SELECT updated_at FROM {table} WHERE id = ?", (pk_s,)
+                        ).fetchone()
+                        if existing is not None and existing["updated_at"] >= updated_at:
+                            continue
 
                     cycle_id = raw.get("cycle_id")
                     cycle_id_s = str(cycle_id) if cycle_id is not None else None

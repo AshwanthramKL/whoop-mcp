@@ -27,7 +27,7 @@ Quick rules summary:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -67,7 +67,7 @@ def _parse_offset(offset: str | None) -> timezone | None:
     if not offset:
         return None
     if offset in ("Z", "z"):
-        return timezone.utc
+        return UTC
     try:
         sign = 1 if offset[0] == "+" else -1 if offset[0] == "-" else None
         if sign is None:
@@ -98,7 +98,7 @@ def _to_local_iso(utc_iso: str | None, offset: str | None) -> str | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(tz).isoformat()
 
 
@@ -168,6 +168,10 @@ class Cycle(_Base):
     score_state: str | None = Field(
         default=None, description="SCORED / PENDING_SCORE / UNSCORABLE."
     )
+    step_count: int | None = Field(
+        default=None,
+        description="Total steps taken during the physiological cycle (WHOOP v2 Sep 2026+).",
+    )
     score: _CycleScore | None = None
 
     def flatten(self) -> dict[str, Any]:
@@ -184,6 +188,7 @@ class Cycle(_Base):
             "avg_hr_bpm": score.average_heart_rate if score else None,
             "max_hr_bpm": score.max_heart_rate if score else None,
             "calories": _kj_to_cal(score.kilojoule) if score else None,
+            "step_count": self.step_count,
         }
 
 

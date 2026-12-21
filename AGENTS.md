@@ -11,10 +11,10 @@ invent new ones.**
 
 ## 1. Project shape in one paragraph
 
-Python 3.10+, stdio MCP server, local SQLite cache. Talks to the WHOOP
+Python 3.11+, stdio MCP server (optional `streamable-http`), local SQLite cache. Talks to the WHOOP
 v2 API, flattens responses through Pydantic v2 models, persists
-everything in `~/.whoop-mcp-server/whoop.db`, and exposes 17 tools +
-9 MCP resources. Read-only by design. `src/__version__.py` is the
+everything in `~/.whoop-mcp-server/whoop.db`, and exposes 21 tools +
+12 MCP resources + 4 MCP prompts via `mcp>=2.0.0` (`MCPServer`). Read-only by design. `src/__version__.py` is the
 single source of truth for the version number.
 
 ## 2. Before you touch anything
@@ -46,8 +46,10 @@ Read, in order, before your first edit:
 | `src/whoop_mcp_server.py` | MCP tool declarations, error envelope mapping |
 | `src/whoop_client.py` | Async httpx client, retries, pagination, typed exceptions |
 | `src/whoop_models.py` | Pydantic v2 models + `.flatten()` methods per resource |
-| `src/whoop_store.py` | SQLite persistence, upsert, range/overlap queries, events |
-| `src/whoop_sync.py` | Incremental sync orchestration, cursor management |
+| `src/whoop_store.py` | SQLite persistence (`SCHEMA_VERSION = 2`), upsert (`force` option), re-flatten migration, range/overlap queries, events |
+| `src/whoop_sync.py` | Incremental sync orchestration (48h lookback buffer), cursor management |
+| `src/whoop_analytics.py` | Deterministic baselines, circular sleep timing, ACWR load, streaks, anomalies, correlations, today briefing |
+| `src/whoop_notes.py` | Idempotent Markdown/Obsidian daily note renderer, surgical frontmatter/marker merger, `whoop-mcp-sync-notes` CLI |
 | `src/whoop_export.py` | CSV/JSONL/Parquet writers |
 | `src/whoop_logging.py` | JSON formatter + rotating file handler |
 | `src/auth_manager.py` | Encrypted token storage + async refresh lock |
@@ -58,7 +60,8 @@ Read, in order, before your first edit:
 | `docs/ARCHITECTURE.md` | One-page system map |
 
 Keep tools thin. Business logic lives in `whoop_client` / `whoop_store`
-/ `whoop_sync` / `whoop_export`, not in `whoop_mcp_server`.
+/ `whoop_sync` / `whoop_analytics` / `whoop_notes` / `whoop_export`,
+not in `whoop_mcp_server`.
 
 ## 4. The error envelope is non-negotiable
 

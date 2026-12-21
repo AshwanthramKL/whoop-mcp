@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "whoop-mcp"
-version = "0.8.5"
+version = "0.9.0"
 authors = [
     {name = "Ashwanthram K L", email = "k.l.ashwanthram@gmail.com"}
 ]
-description = "Read-only WHOOP v2 API access for MCP clients — direct OAuth, local SQLite cache, CSV/JSONL/Parquet exports"
+description = "Read-only WHOOP v2 API access for MCP clients — direct OAuth, local SQLite cache, analytics, Obsidian/Markdown notes sync, and CSV/JSONL/Parquet exports"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -19,9 +19,9 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Information Analysis"
 ]
 keywords = [
@@ -38,13 +38,13 @@ keywords = [
 ]
 
 dependencies = [
-    "mcp>=1.0.0",
+    "mcp>=2.0.0",
     "httpx>=0.25.0",
     "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
     "cryptography>=41.0.0",
     "typing-extensions>=4.0.0",
-    "requests>=2.28.0"
+    "pyarrow>=15.0.0",
 ]
 
 [project.optional-dependencies]
@@ -72,6 +72,7 @@ Changelog = "https://github.com/AshwanthramKL/whoop-mcp/blob/main/CHANGELOG.md"
 whoop-mcp = "whoop_mcp_server:main"
 whoop-mcp-oauth = "setup_direct_oauth:main"
 whoop-mcp-install-skills = "whoop_install_skills:main"
+whoop-mcp-sync-notes = "whoop_notes:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -80,19 +81,21 @@ py-modules = [
     "auth_manager",
     "config",
     "setup_direct_oauth",
+    "whoop_analytics",
     "whoop_client",
     "whoop_export",
     "whoop_install_skills",
     "whoop_logging",
     "whoop_mcp_server",
     "whoop_models",
+    "whoop_notes",
     "whoop_store",
     "whoop_sync",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 extend-exclude = [".venv", "build", "dist", "*.egg-info"]
 
 [tool.ruff.lint]
@@ -117,7 +120,7 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 mypy_path = ["src"]
 # Practical-strict: catch the bugs that matter, don't police every annotation.
 # warn_return_any is off because most of our returned shapes come from
@@ -138,7 +141,6 @@ check_untyped_defs = false
 [[tool.mypy.overrides]]
 # Third-party modules without type stubs.
 module = [
-    "requests",
     "respx",
     "freezegun",
     "pyarrow",

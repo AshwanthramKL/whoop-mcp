@@ -26,7 +26,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +60,7 @@ def _parse_iso_date(s: str) -> datetime:
         d = datetime.strptime(s, "%Y-%m-%d")
     except (TypeError, ValueError) as exc:
         raise ValueError(f"date must be YYYY-MM-DD: {s!r}") from exc
-    return d.replace(tzinfo=timezone.utc)
+    return d.replace(tzinfo=UTC)
 
 
 def _window_bounds(start: str | None, end: str | None) -> tuple[str | None, str | None]:

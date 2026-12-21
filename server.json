@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.AshwanthramKL/whoop-mcp",
-  "description": "Read-only WHOOP v2 data for MCP clients, with local SQLite cache and CSV/JSONL/Parquet exports.",
+  "description": "Read-only WHOOP v2 data for MCP clients, with local SQLite cache, analytics, Obsidian/Markdown notes sync, and CSV/JSONL/Parquet exports.",
   "repository": {
     "url": "https://github.com/AshwanthramKL/whoop-mcp",
     "source": "github"
   },
-  "version": "0.8.4",
+  "version": "0.9.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "whoop-mcp",
-      "version": "0.8.4",
+      "version": "0.9.0",
       "transport": {
         "type": "stdio"
       },
@@ -52,6 +52,19 @@
         {
           "name": "WHOOP_LOG_JSON",
           "description": "Structured JSON logs (true) vs human-readable (false). Default true.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "true"
+        },
+        {
+          "name": "WHOOP_NOTES_DIR",
+          "description": "Default directory/vault path for sync_whoop_notes and whoop-mcp-sync-notes.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "WHOOP_UPDATE_CHECK",
+          "description": "Set to false to disable PyPI update checks during health_check(live=True). Default true.",
           "isRequired": false,
           "isSecret": false,
           "default": "true"

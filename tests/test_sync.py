@@ -279,3 +279,34 @@ async def test_sync_runs_audit_row_written(store: WhoopStore, mock_client: Magic
     assert len(rows) == 1
     assert rows[0]["resource"] == "cycles"
     assert rows[0]["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_incremental_sync_applies_48h_lookback_buffer(
+    store: WhoopStore, mock_client: MagicMock
+):
+    mock_client.list_cycles.return_value = [
+        _cycle_record(1, "2026-04-10T00:00:00Z", "2026-04-11T06:00:00Z")
+    ]
+    await run_sync(store=store, client=mock_client, full=True, resources=["cycles"])
+
+    mock_client.list_cycles.reset_mock()
+    await run_sync(store=store, client=mock_client, resources=["cycles"])
+    call = mock_client.list_cycles.call_args
+    assert call.kwargs.get("start") == "2026-04-09T06:00:00.000Z"
+
+
+@pytest.mark.asyncio
+async def test_force_sync_refreshes_same_updated_at_with_step_count(
+    store: WhoopStore, mock_client: MagicMock
+):
+    c = _cycle_record(1, "2026-09-25T00:00:00Z", "2026-09-26T06:00:00Z")
+    mock_client.list_cycles.return_value = [c]
+    await run_sync(store=store, client=mock_client, full=True, resources=["cycles"])
+    assert store.get_by_id("cycles", id="1")["step_count"] is None
+
+    c_with_steps = dict(c, step_count=8421)
+    mock_client.list_cycles.return_value = [c_with_steps]
+    r = await run_sync(store=store, client=mock_client, full=True, force=True, resources=["cycles"])
+    assert r["resources"]["cycles"]["records_upserted"] == 1
+    assert store.get_by_id("cycles", id="1")["step_count"] == 8421

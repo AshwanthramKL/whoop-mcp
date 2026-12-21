@@ -60,7 +60,7 @@ def _skip_autouse_patch():
 # --- 1. refresh success ---
 
 
-@patch("requests.post")
+@patch("auth_manager.httpx.post")
 @patch("auth_manager.WHOOP_CLIENT_ID", "cid")
 @patch("auth_manager.WHOOP_CLIENT_SECRET", "sec")
 def test_refresh_success_stores_new_tokens(mock_post, tmp_path):
@@ -84,7 +84,7 @@ def test_refresh_success_stores_new_tokens(mock_post, tmp_path):
 # --- 2. refresh 401 -> tokens cleared ---
 
 
-@patch("requests.post")
+@patch("auth_manager.httpx.post")
 @patch("auth_manager.WHOOP_CLIENT_ID", "cid")
 @patch("auth_manager.WHOOP_CLIENT_SECRET", "sec")
 def test_refresh_401_invalid_grant_clears_tokens(mock_post, tmp_path):
@@ -112,7 +112,7 @@ def test_refresh_401_invalid_grant_clears_tokens(mock_post, tmp_path):
 # --- 3. refresh 5xx -> returns None but keeps tokens ---
 
 
-@patch("requests.post")
+@patch("auth_manager.httpx.post")
 @patch("auth_manager.WHOOP_CLIENT_ID", "cid")
 @patch("auth_manager.WHOOP_CLIENT_SECRET", "sec")
 def test_refresh_5xx_returns_none(mock_post, tmp_path):
@@ -236,3 +236,46 @@ async def test_concurrent_refresh_fires_only_one_http_request(tmp_path):
     assert call_count["n"] == 1, (
         f"expected exactly one refresh under the lock; got {call_count['n']}"
     )
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_dedupes_concurrent_callers(tmp_path):
+    """Two coroutines hit 401 with the same token and call force_refresh concurrently.
+
+    Only the first should hit the refresh endpoint; the second reuses the
+    newly persisted token.
+    """
+    import asyncio
+
+    tm, _token_path, _ = _mk_manager(str(tmp_path))
+    tm.save_tokens(
+        {
+            "access_token": "STALE",
+            "refresh_token": "R",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+    )
+
+    call_count = {"n": 0}
+
+    def _fake_refresh(refresh_token):
+        call_count["n"] += 1
+        time.sleep(0.05)
+        new = {
+            "access_token": "FRESH",
+            "refresh_token": "R2",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        }
+        tm.save_tokens(new)
+        return new
+
+    with patch.object(tm, "refresh_tokens", side_effect=_fake_refresh):
+        tokens = await asyncio.gather(
+            tm.force_refresh_access_token_async(failed_token="STALE"),
+            tm.force_refresh_access_token_async(failed_token="STALE"),
+        )
+
+    assert tokens == ["FRESH", "FRESH"]
+    assert call_count["n"] == 1

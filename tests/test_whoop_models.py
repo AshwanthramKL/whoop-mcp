@@ -89,6 +89,15 @@ def test_cycle_flatten_units_and_metadata(fixture_loader):
     # 3055.2334 kJ * 0.239006 ≈ 730 kcal, rounded int
     assert flat["calories"] == 730
     assert "kilojoule" not in flat
+    # step_count omitted in legacy fixture -> None
+    assert flat["step_count"] is None
+
+
+def test_cycle_flatten_includes_step_count(fixture_loader):
+    raw = copy.deepcopy(fixture_loader("cycle_single"))
+    raw["step_count"] = 10432
+    flat = Cycle.model_validate(raw).flatten()
+    assert flat["step_count"] == 10432
 
 
 def test_cycle_local_fields_respect_timezone_offset(fixture_loader):

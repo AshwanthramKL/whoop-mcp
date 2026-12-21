@@ -29,18 +29,22 @@ sensitive as ``tokens.json``. The file is created with ``chmod 600``.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
 
+import whoop_analytics
 import whoop_export
 import whoop_logging
+import whoop_notes
 from whoop_client import (
     AuthError,
     ValidationError,
@@ -55,6 +59,7 @@ from whoop_models import (
     Sleep,
     Workout,
     _Base,
+    _to_local_iso,
 )
 from whoop_store import RECORD_TABLES, SCHEMA_VERSION, SNAPSHOT_TABLES, WhoopStore
 from whoop_sync import run_sync as _run_sync
@@ -63,7 +68,7 @@ try:
     # Single source of truth: package version.
     from __version__ import __version__ as SERVER_VERSION  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - defensive fallback for odd sys.paths
-    SERVER_VERSION = "0.8.5"
+    SERVER_VERSION = "0.9.0"
 
 # M6: configure structured JSON logging + rotating file handler once at
 # import time. Safe to re-call; ``whoop_logging.setup`` is idempotent.
@@ -74,15 +79,38 @@ except Exception:
     pass
 logger = logging.getLogger("whoop_mcp_server")
 
-mcp = FastMCP(
+mcp = MCPServer(
     "whoop",
+    title="WHOOP MCP Server",
+    version=SERVER_VERSION,
+    description=(
+        "Read-only WHOOP v2 API access with local SQLite cache, deterministic "
+        "health analytics, Obsidian/Markdown notes sync, and CSV/JSONL/Parquet exports."
+    ),
     instructions=(
         f"WHOOP MCP server v{SERVER_VERSION}. Read-only WHOOP v2 data "
         "via a local SQLite cache. Run sync_whoop once; list/get tools "
-        "read cache (fresh=True bypasses). Also: get_whoop_events, "
-        "export_whoop, health_check. Flattened responses; errors are an "
-        "envelope, never raised. See README.md for the full catalog."
+        "read cache (fresh=True bypasses). Analytics: get_whoop_today, "
+        "get_whoop_trends. Notes sync: render_whoop_note, sync_whoop_notes. "
+        "Also: get_whoop_events, export_whoop, health_check. Errors are "
+        "returned as an envelope, never raised."
     ),
+)
+
+_READ_LOCAL = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+_READ_WHOOP = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+_WRITE_CACHE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
+_WRITE_LOCAL = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+_WRITE_LOCAL_AND_SYNC = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
 )
 
 
@@ -212,7 +240,7 @@ async def _cache_first_list(
 # ---------- Tools ----------
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_LOCAL)
 def get_whoop_auth_status() -> dict[str, Any]:
     """Report WHOOP OAuth token status. Call this first if other WHOOP tools
     return AUTH_FAILED, to check whether the user needs to re-authorize.
@@ -223,11 +251,12 @@ def get_whoop_auth_status() -> dict[str, Any]:
         return _map_error(e, "/auth/status")
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_CACHE)
 async def sync_whoop(
     full: bool = False,
     since: str | None = None,
     resources: list[str] | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Refresh the local WHOOP cache.
 
@@ -245,6 +274,9 @@ async def sync_whoop(
         resources: explicit subset of
             ``["cycles","recoveries","sleeps","workouts",
             "body_measurement","profile"]``. ``None`` means all.
+        force: if True, bypass the ``updated_at`` staleness guard so
+            historical rows pick up newly added upstream fields (e.g.
+            ``step_count``) even if ``updated_at`` did not change.
 
     Returns a status dict::
 
@@ -264,13 +296,18 @@ async def sync_whoop(
         store = _get_store()
         client = _get_client()
         return await _run_sync(
-            store=store, client=client, full=full, since=since, resources=resources
+            store=store,
+            client=client,
+            full=full,
+            since=since,
+            resources=resources,
+            force=force,
         )
     except Exception as e:
         return _error_payload("SYNC_ERROR", str(e), "/sync")
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_profile(fresh: bool = False) -> dict[str, Any]:
     """Fetch the authenticated user's WHOOP profile (name, email).
 
@@ -300,7 +337,7 @@ async def get_whoop_profile(fresh: bool = False) -> dict[str, Any]:
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_body_measurement(fresh: bool = False) -> dict[str, Any]:
     """Fetch the user's latest body measurements (height, weight, max HR).
 
@@ -329,7 +366,7 @@ async def get_whoop_body_measurement(fresh: bool = False) -> dict[str, Any]:
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def list_whoop_cycles(
     start: str | None = None,
     end: str | None = None,
@@ -361,7 +398,7 @@ async def list_whoop_cycles(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_cycle(cycle_id: int, fresh: bool = False) -> dict[str, Any]:
     """Fetch a single WHOOP cycle by numeric ID. Cache-first."""
     endpoint = f"/cycle/{cycle_id}"
@@ -386,7 +423,7 @@ async def get_whoop_cycle(cycle_id: int, fresh: bool = False) -> dict[str, Any]:
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_cycle_sleep(cycle_id: int, fresh: bool = False) -> dict[str, Any]:
     """Fetch the sleep record associated with a given cycle. Cache-first."""
     endpoint = f"/cycle/{cycle_id}/sleep"
@@ -413,7 +450,7 @@ async def get_whoop_cycle_sleep(cycle_id: int, fresh: bool = False) -> dict[str,
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_cycle_recovery(cycle_id: int, fresh: bool = False) -> dict[str, Any]:
     """Fetch the recovery record associated with a given cycle. Cache-first."""
     endpoint = f"/cycle/{cycle_id}/recovery"
@@ -438,7 +475,7 @@ async def get_whoop_cycle_recovery(cycle_id: int, fresh: bool = False) -> dict[s
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def list_whoop_recoveries(
     start: str | None = None,
     end: str | None = None,
@@ -465,7 +502,7 @@ async def list_whoop_recoveries(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def list_whoop_sleeps(
     start: str | None = None,
     end: str | None = None,
@@ -486,7 +523,7 @@ async def list_whoop_sleeps(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_sleep(sleep_id: str, fresh: bool = False) -> dict[str, Any]:
     """Fetch a single sleep activity by UUID. Cache-first."""
     endpoint = f"/activity/sleep/{sleep_id}"
@@ -511,7 +548,7 @@ async def get_whoop_sleep(sleep_id: str, fresh: bool = False) -> dict[str, Any]:
         return _map_error(e, endpoint)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def list_whoop_workouts(
     start: str | None = None,
     end: str | None = None,
@@ -532,7 +569,7 @@ async def list_whoop_workouts(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_workout(workout_id: str, fresh: bool = False) -> dict[str, Any]:
     """Fetch a single workout by UUID. Cache-first."""
     endpoint = f"/activity/workout/{workout_id}"
@@ -567,7 +604,7 @@ def _parse_iso_date(s: str) -> datetime:
         raise ValidationError(
             "VALIDATION_ERROR", 0, f"date must be YYYY-MM-DD: {e}", "/daily_summary"
         ) from e
-    return d.replace(tzinfo=timezone.utc)
+    return d.replace(tzinfo=UTC)
 
 
 def _iso_z(dt: datetime) -> str:
@@ -581,8 +618,22 @@ def _day_of_utc(ts: str | None) -> str | None:
         dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
-    dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%d")
+
+
+def _day_of_local_or_utc(record: dict[str, Any]) -> str | None:
+    """Return local calendar date YYYY-MM-DD when available, else UTC date."""
+    start_local = record.get("start_local")
+    if isinstance(start_local, str) and len(start_local) >= 10:
+        return start_local[:10]
+    start_raw = record.get("start")
+    tz_offset = record.get("timezone_offset")
+    if isinstance(start_raw, str) and tz_offset:
+        derived = _to_local_iso(start_raw, tz_offset)
+        if derived and len(derived) >= 10:
+            return derived[:10]
+    return _day_of_utc(record.get("start_utc") or start_raw)
 
 
 async def _fetch_or_none(coro, warnings: list[str], label: str) -> Any:
@@ -596,17 +647,37 @@ async def _fetch_or_none(coro, warnings: list[str], label: str) -> Any:
         return None
 
 
-@mcp.tool()
+def _safe_upsert_pairs(
+    store: WhoopStore, table: str, raw_records: list[dict[str, Any]], model_cls: type[_Base]
+) -> None:
+    """Validate, flatten, and write-through upsert records defensively."""
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for r in raw_records:
+        try:
+            pairs.append((r, model_cls.model_validate(r).flatten()))
+        except Exception:
+            continue
+    if not pairs:
+        return
+    try:
+        store.upsert_records(table, pairs)
+    except Exception as e:
+        logger.warning("daily_summary write-through upsert failed for %s: %s", table, e)
+
+
+@mcp.tool(annotations=_READ_WHOOP)
 async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, Any]:
     """Gather a single day's WHOOP data into one flat record.
 
     Assembles cycle, morning recovery, primary (longest non-nap) sleep,
-    and the day's workouts. Subtools read from the cache by default;
-    pass ``fresh=True`` to force API calls.
+    naps, and the day's workouts matched on the record's local date
+    (falling back to UTC when ``timezone_offset`` is absent). Reads from
+    the cache by default; pass ``fresh=True`` to hit the API and
+    write-through to cache.
 
     Args:
-        date: ISO date ``YYYY-MM-DD`` (UTC calendar day).
-        fresh: propagated to each underlying fetch.
+        date: ISO date ``YYYY-MM-DD``.
+        fresh: force live API calls and write-through update cache.
     """
     endpoint = "/daily_summary"
     warnings: list[str] = []
@@ -616,73 +687,43 @@ async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, A
     except ValidationError as e:
         return _map_error(e, endpoint)
 
+    # Widen query window by +/- 14h so non-UTC local dates (e.g. +05:30, -08:00)
+    # are always captured in the candidate set.
     end_dt = start_dt + timedelta(days=1)
-    start_iso = _iso_z(start_dt)
-    end_iso = _iso_z(end_dt)
+    q_start_iso = _iso_z(start_dt - timedelta(hours=14))
+    q_end_iso = _iso_z(end_dt + timedelta(hours=14))
 
     client = _get_client()
 
-    # For daily_summary we always go through the client directly (not the
-    # cache-first tool) to keep the existing M2 join semantics with
-    # warnings. If ``fresh=False`` and the cache has rows for the day,
-    # we still fall back to the client on the first miss — the cache
-    # layer is transparent through the per-tool path above.
-    if fresh:
-        cycles_task = _fetch_or_none(
-            client.list_cycles(start=start_iso, end=end_iso), warnings, "cycles"
-        )
-        sleeps_task = _fetch_or_none(
-            client.list_sleeps(start=start_iso, end=end_iso), warnings, "sleeps"
-        )
-        workouts_task = _fetch_or_none(
-            client.list_workouts(start=start_iso, end=end_iso), warnings, "workouts"
-        )
-        raw_cycles, raw_sleeps, raw_workouts = await asyncio.gather(
-            cycles_task, sleeps_task, workouts_task
-        )
-    else:
+    if not fresh:
         try:
             store = _get_store()
-            raw_cycles = [
-                # query_range returns flat rows; daily_summary downstream
-                # works off raw_cycles via Pydantic. For the cache path
-                # we already have flat rows so we short-circuit below.
-                r
-                for r in store.query_range("cycles", start=start_iso, end=end_iso)
-            ]
-            # If cache is empty, delegate to the fresh path instead.
-            if not raw_cycles:
+            flat_cycles = store.query_range("cycles", start=q_start_iso, end=q_end_iso)
+            matching_cycles = [c for c in flat_cycles if _day_of_local_or_utc(c) == date]
+            if not matching_cycles:
                 return await get_whoop_daily_summary(date=date, fresh=True)
+            flat_sleeps = store.query_range("sleeps", start=q_start_iso, end=q_end_iso)
+            flat_workouts = store.query_range("workouts", start=q_start_iso, end=q_end_iso)
         except Exception:
             return await get_whoop_daily_summary(date=date, fresh=True)
-        # Cache hit: we already have flat cycles. Fetch sleep/workout
-        # from cache by window.
-        store = _get_store()
-        flat_cycles = raw_cycles  # already flat
-        flat_sleeps = store.query_range("sleeps", start=start_iso, end=end_iso)
-        flat_workouts = store.query_range("workouts", start=start_iso, end=end_iso)
 
-        chosen = next(
-            (c for c in flat_cycles if _day_of_utc(c.get("start_utc")) == date),
-            flat_cycles[0] if flat_cycles else None,
-        )
-        cycle_flat = chosen
+        cycle_flat: dict[str, Any] | None = matching_cycles[0]
         cycle_id = cycle_flat.get("id") if cycle_flat else None
 
         recovery_flat = None
+        sleep_flat = None
+        naps_flat: list[dict[str, Any]] = []
         if cycle_id is not None:
             recs = store.query_by_cycle_id("recoveries", cycle_id=cycle_id)
             if recs:
                 recovery_flat = recs[0]
-
-        sleep_flat = None
-        if cycle_id is not None:
             cands = [s for s in flat_sleeps if s.get("cycle_id") == cycle_id and not s.get("nap")]
+            naps_flat = [s for s in flat_sleeps if s.get("cycle_id") == cycle_id and s.get("nap")]
             if cands:
                 cands.sort(key=lambda f: f.get("in_bed_seconds") or 0, reverse=True)
                 sleep_flat = cands[0]
 
-        workouts_flat = [w for w in flat_workouts if _day_of_utc(w.get("start_utc")) == date]
+        workouts_flat = [w for w in flat_workouts if _day_of_local_or_utc(w) == date]
 
         score_states = {
             "cycle": cycle_flat["score_state"] if cycle_flat else None,
@@ -694,12 +735,26 @@ async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, A
             "cycle": cycle_flat,
             "recovery": recovery_flat,
             "sleep": sleep_flat,
+            "naps": naps_flat,
             "workouts": workouts_flat,
             "score_states": score_states,
         }
         return response
 
-    # fresh=True path (M2 logic, using live fetches)
+    # fresh=True path: fetch live and write-through into cache.
+    cycles_task = _fetch_or_none(
+        client.list_cycles(start=q_start_iso, end=q_end_iso), warnings, "cycles"
+    )
+    sleeps_task = _fetch_or_none(
+        client.list_sleeps(start=q_start_iso, end=q_end_iso), warnings, "sleeps"
+    )
+    workouts_task = _fetch_or_none(
+        client.list_workouts(start=q_start_iso, end=q_end_iso), warnings, "workouts"
+    )
+    raw_cycles, raw_sleeps, raw_workouts = await asyncio.gather(
+        cycles_task, sleeps_task, workouts_task
+    )
+
     if raw_cycles is None and raw_sleeps is None and raw_workouts is None:
         return _error_payload(
             "UPSTREAM_ERROR",
@@ -711,12 +766,13 @@ async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, A
     cycle_id = None
     if raw_cycles:
         chosen = next(
-            (c for c in raw_cycles if _day_of_utc(c.get("start")) == date),
+            (c for c in raw_cycles if _day_of_local_or_utc(c) == date),
             raw_cycles[0],
         )
         cycle_flat = Cycle.model_validate(chosen).flatten()
         cycle_id = cycle_flat.get("id")
 
+    raw_recovery = None
     recovery_flat = None
     if cycle_id is not None:
         raw_recovery = await _fetch_or_none(
@@ -726,21 +782,41 @@ async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, A
             recovery_flat = Recovery.model_validate(raw_recovery).flatten()
 
     sleep_flat = None
+    naps_flat = []
     if raw_sleeps and cycle_id is not None:
         candidates = [s for s in raw_sleeps if s.get("cycle_id") == cycle_id and not s.get("nap")]
         if candidates:
             flats = [Sleep.model_validate(s).flatten() for s in candidates]
             flats.sort(key=lambda f: f.get("in_bed_seconds") or 0, reverse=True)
             sleep_flat = flats[0]
+        naps_flat = [
+            Sleep.model_validate(s).flatten()
+            for s in raw_sleeps
+            if s.get("cycle_id") == cycle_id and s.get("nap")
+        ]
 
     if raw_workouts:
         workouts_flat = [
             Workout.model_validate(w).flatten()
             for w in raw_workouts
-            if _day_of_utc(w.get("start")) == date
+            if _day_of_local_or_utc(w) == date
         ]
     else:
         workouts_flat = []
+
+    # Write-through to cache (cycles first so recoveries inherit parent window).
+    try:
+        store = _get_store()
+        if raw_cycles:
+            _safe_upsert_pairs(store, "cycles", raw_cycles, Cycle)
+        if raw_recovery is not None:
+            _safe_upsert_pairs(store, "recoveries", [raw_recovery], Recovery)
+        if raw_sleeps:
+            _safe_upsert_pairs(store, "sleeps", raw_sleeps, Sleep)
+        if raw_workouts:
+            _safe_upsert_pairs(store, "workouts", raw_workouts, Workout)
+    except Exception as e:
+        logger.warning("daily_summary store init/write-through failed: %s", e)
 
     score_states = {
         "cycle": cycle_flat["score_state"] if cycle_flat else None,
@@ -753,6 +829,7 @@ async def get_whoop_daily_summary(date: str, fresh: bool = False) -> dict[str, A
         "cycle": cycle_flat,
         "recovery": recovery_flat,
         "sleep": sleep_flat,
+        "naps": naps_flat,
         "workouts": workouts_flat,
         "score_states": score_states,
     }
@@ -907,8 +984,8 @@ def _parse_iso_ts(s: str) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 # ---------- composite events cursor ----------
@@ -993,7 +1070,7 @@ def _events_core(
     # Validate / default until.
     until_dt: datetime
     if until is None or until == "":
-        until_dt = datetime.now(timezone.utc)
+        until_dt = datetime.now(UTC)
         until = until_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     else:
         parsed_until = _parse_iso_ts(until)
@@ -1092,7 +1169,7 @@ def _events_core(
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_LOCAL)
 async def get_whoop_events(
     since: str,
     until: str | None = None,
@@ -1181,7 +1258,7 @@ def resource_events_window(since: str, until: str) -> str:
 # ---------- Export tool (M4) ----------
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_LOCAL)
 async def export_whoop(
     kind: str,
     format: str,
@@ -1304,7 +1381,7 @@ async def _check_api(live: bool) -> dict[str, Any]:
         client = _get_client()
         # Short timeout: the goal is liveness, not data.
         await asyncio.wait_for(client.get_profile(), timeout=5.0)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
         return _component("fail", "timeout after 5s", latency_ms=latency_ms)
     except AuthError:
@@ -1350,7 +1427,7 @@ def _check_cache_writable() -> dict[str, Any]:
             )
             cur = conn.execute(
                 "INSERT INTO _health (ts) VALUES (?)",
-                (datetime.now(timezone.utc).isoformat(),),
+                (datetime.now(UTC).isoformat(),),
             )
             rowid = cur.lastrowid
             conn.execute("DELETE FROM _health WHERE id = ?", (rowid,))
@@ -1429,7 +1506,7 @@ async def _check_pypi_update() -> dict[str, Any]:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_WHOOP)
 async def health_check(live: bool = True) -> dict[str, Any]:
     """Run server health checks and return a structured status dict.
 
@@ -1501,7 +1578,7 @@ async def health_check(live: bool = True) -> dict[str, Any]:
         "status": overall,
         "checks": checks,
         "server_version": SERVER_VERSION,
-        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
     }
     try:
         logger.info(
@@ -1517,15 +1594,336 @@ async def health_check(live: bool = True) -> dict[str, Any]:
     return result
 
 
+# ---------- Analytics & Notes Sync tools (v0.9.0) ----------
+
+
+@mcp.tool(annotations=_READ_WHOOP)
+async def get_whoop_trends(
+    days: int = 30,
+    end_date: str | None = None,
+    auto_sync: bool = False,
+) -> dict[str, Any]:
+    """Compute deterministic WHOOP baselines, sleep timing, ACWR load, streaks, anomalies, and correlations.
+
+    Reads from the local SQLite cache by default. Pass ``auto_sync=True``
+    to run an incremental ``sync_whoop`` pass first.
+
+    Args:
+        days: rolling window length in ``[7, 365]``. Default ``30``.
+        end_date: optional inclusive end date ``YYYY-MM-DD``. Defaults to today UTC.
+        auto_sync: refresh the cache from WHOOP API before computing trends.
+    """
+    endpoint = "get_whoop_trends"
+    try:
+        store = _get_store()
+    except Exception as e:
+        return _error_payload("CACHE_ERROR", f"store init failed: {e}", endpoint)
+
+    if auto_sync:
+        try:
+            await _run_sync(store=store, client=_get_client())
+        except Exception as e:
+            logger.warning("get_whoop_trends auto_sync failed: %s", e)
+
+    try:
+        return whoop_analytics.compute_trends(store, days=days, end_date=end_date)
+    except ValueError as e:
+        return _error_payload("VALIDATION_ERROR", str(e), endpoint)
+    except Exception as e:
+        return _error_payload("CACHE_ERROR", str(e), endpoint)
+
+
+@mcp.tool(annotations=_READ_WHOOP)
+async def get_whoop_today(fresh: bool = False) -> dict[str, Any]:
+    """Return a morning briefing joining the latest day's WHOOP records with 30-day baselines and flags.
+
+    Args:
+        fresh: if True, run an incremental ``sync_whoop`` first so the latest
+            sleep/recovery/cycle/steps are included.
+    """
+    endpoint = "get_whoop_today"
+    try:
+        store = _get_store()
+    except Exception as e:
+        return _error_payload("CACHE_ERROR", f"store init failed: {e}", endpoint)
+
+    if fresh:
+        try:
+            await _run_sync(store=store, client=_get_client())
+        except Exception as e:
+            logger.warning("get_whoop_today fresh sync failed: %s", e)
+
+    try:
+        return whoop_analytics.build_today_briefing(store)
+    except ValueError as e:
+        return _error_payload("VALIDATION_ERROR", str(e), endpoint)
+    except Exception as e:
+        return _error_payload("CACHE_ERROR", str(e), endpoint)
+
+
+@mcp.tool(annotations=_READ_WHOOP)
+async def render_whoop_note(
+    date: str,
+    style: str = "full",
+    include_frontmatter: bool = True,
+    fresh: bool = False,
+) -> dict[str, Any]:
+    """Render a day's WHOOP summary as Markdown + flat ``whoop_*`` YAML frontmatter.
+
+    Ideal for pasting or programmatically inserting into Obsidian, Logseq,
+    Apple Notes, Bear, or any Markdown notes app.
+
+    Args:
+        date: ``YYYY-MM-DD``.
+        style: ``full`` | ``compact`` | ``callout`` (Obsidian callout block).
+        include_frontmatter: include flat ``whoop_*`` YAML properties.
+        fresh: fetch live WHOOP data for ``date`` first and write-through cache.
+    """
+    endpoint = "render_whoop_note"
+    summary = await get_whoop_daily_summary(date=date, fresh=fresh)
+    if "error" in summary:
+        return summary
+
+    baselines: dict[str, Any] | None = None
+    try:
+        store = _get_store()
+        baselines = whoop_analytics.compute_trends(store, days=30, end_date=date)["baselines"]
+    except Exception:
+        baselines = None
+
+    try:
+        return whoop_notes.render_daily_note(
+            summary,
+            baselines=baselines,
+            style=style,
+            include_frontmatter=include_frontmatter,
+        )
+    except ValueError as e:
+        return _error_payload("VALIDATION_ERROR", str(e), endpoint)
+    except Exception as e:
+        return _error_payload("EXPORT_ERROR", f"{type(e).__name__}: {e}", endpoint)
+
+
+@mcp.tool(annotations=_WRITE_LOCAL_AND_SYNC)
+async def sync_whoop_notes(
+    notes_dir: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    days: int = 7,
+    filename_template: str = "{date}.md",
+    style: str = "full",
+    include_frontmatter: bool = True,
+    sync_api_first: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Idempotently sync WHOOP daily summaries into Markdown/Obsidian daily notes.
+
+    Merges ``whoop_*`` YAML frontmatter properties and a marker-delimited
+    Markdown block (``<!-- whoop-mcp:start -->`` ... ``<!-- whoop-mcp:end -->``),
+    preserving all existing user notes, wikilinks, and non-``whoop_*`` metadata.
+
+    Args:
+        notes_dir: vault/daily-notes directory (defaults to ``WHOOP_NOTES_DIR`` env var).
+        start: optional start date ``YYYY-MM-DD``.
+        end: optional end date ``YYYY-MM-DD``.
+        days: trailing days to sync when ``start``/``end`` are omitted (default ``7``).
+        filename_template: relative path template (default ``"{date}.md"``;
+            also supports ``{year}``, ``{month}``, ``{day}``).
+        style: ``full`` | ``compact`` | ``callout``.
+        include_frontmatter: merge flat ``whoop_*`` YAML frontmatter properties.
+        sync_api_first: run incremental ``sync_whoop`` before writing notes.
+        dry_run: compute create/update/unchanged counts without writing files.
+    """
+    endpoint = "sync_whoop_notes"
+    target_dir = notes_dir or os.getenv("WHOOP_NOTES_DIR", "")
+    if not target_dir.strip():
+        return _error_payload(
+            "VALIDATION_ERROR",
+            "notes_dir is required (pass notes_dir or set WHOOP_NOTES_DIR)",
+            endpoint,
+        )
+
+    try:
+        store = _get_store()
+    except Exception as e:
+        return _error_payload("CACHE_ERROR", f"store init failed: {e}", endpoint)
+
+    if sync_api_first:
+        try:
+            await _run_sync(store=store, client=_get_client())
+        except Exception as e:
+            logger.warning("sync_whoop_notes API sync failed: %s", e)
+
+    return whoop_notes.sync_notes_directory(
+        store,
+        notes_dir=target_dir,
+        start=start,
+        end=end,
+        days=days,
+        filename_template=filename_template,
+        style=style,
+        include_frontmatter=include_frontmatter,
+        dry_run=dry_run,
+    )
+
+
+# ---------- Analytics & Notes MCP Resources (v0.9.0) ----------
+
+
+@mcp.resource(
+    "whoop://analytics/today",
+    mime_type="application/json",
+    description="Latest cached day joined with 30-day rolling baselines, ACWR, and factual flags.",
+)
+def resource_analytics_today() -> str:
+    try:
+        payload = whoop_analytics.build_today_briefing(_get_store())
+    except Exception as e:
+        return _resource_error("CACHE_ERROR", str(e))
+    return json.dumps(payload, default=str)
+
+
+@mcp.resource(
+    "whoop://analytics/trends/{days}",
+    mime_type="application/json",
+    description="Deterministic baselines, sleep timing, ACWR, streaks, anomalies, and correlations for N days (7..365).",
+)
+def resource_analytics_trends(days: str) -> str:
+    try:
+        n = int(days)
+    except ValueError:
+        return _resource_error("VALIDATION_ERROR", f"days must be an integer, got {days!r}")
+    try:
+        payload = whoop_analytics.compute_trends(_get_store(), days=n)
+    except ValueError as e:
+        return _resource_error("VALIDATION_ERROR", str(e))
+    except Exception as e:
+        return _resource_error("CACHE_ERROR", str(e))
+    return json.dumps(payload, default=str)
+
+
+@mcp.resource(
+    "whoop://notes/daily/{date}",
+    mime_type="text/markdown",
+    description="Ready-to-paste Markdown + whoop_* YAML frontmatter daily note block for YYYY-MM-DD.",
+)
+def resource_daily_note(date: str) -> str:
+    if _validate_iso_date(date) is None:
+        return f"<!-- whoop-mcp:error VALIDATION_ERROR: date must be YYYY-MM-DD, got {date!r} -->"
+    try:
+        store = _get_store()
+        summary = whoop_analytics._assemble_day_from_store(store, date)
+        baselines = whoop_analytics.compute_trends(store, days=30, end_date=date)["baselines"]
+        rendered = whoop_notes.render_daily_note(summary, baselines=baselines, style="full")
+        return str(rendered["markdown"])
+    except Exception as e:
+        return f"<!-- whoop-mcp:error CACHE_ERROR: {e} -->"
+
+
+# ---------- Native MCP Prompts (v0.9.0) ----------
+
+
+@mcp.prompt(
+    title="Morning Readiness Briefing",
+    description="Sync fresh WHOOP data and deliver a concise morning readiness briefing.",
+)
+def whoop_morning_briefing() -> str:
+    return (
+        "Call get_whoop_today(fresh=True) and give me a crisp morning briefing:\n"
+        "1. Readiness zone (green/yellow/red), recovery score, HRV, RHR, skin temp, "
+        "and sleep duration vs my 30-day baselines (cite exact numbers and deltas).\n"
+        "2. Use *_local timestamps when mentioning bedtime/waketime — never UTC.\n"
+        "3. Highlight any triggered flags (low_recovery, low_hrv, elevated_skin_temp, "
+        "short_sleep, high_sleep_debt, high_acwr, pending_score).\n"
+        "4. Mention my step count and ACWR training-load status.\n"
+        "5. End with one concrete, non-medical recommendation for pacing today."
+    )
+
+
+@mcp.prompt(
+    title="Weekly WHOOP Review",
+    description="Analyze the past N days using deterministic trends, anomalies, and correlations.",
+)
+def whoop_weekly_review(days: int = 7) -> str:
+    return (
+        f"Call sync_whoop(), then call get_whoop_trends(days={days}) and "
+        "get_whoop_trends(days=30) for context.\n"
+        "Produce a structured review citing exact dates and numbers:\n"
+        "- 7d vs 30d deltas across recovery, HRV, RHR, sleep, strain, and steps.\n"
+        "- Sleep timing consistency (median local bedtime/waketime + std dev).\n"
+        "- ACWR training load and HR zone distribution (Zone 2 vs high intensity).\n"
+        "- Top anomalies and any statistically supported correlations "
+        "(skip any marked insufficient_data).\n"
+        "- One concrete focus area for next week. Do not fabricate or give medical diagnoses."
+    )
+
+
+@mcp.prompt(
+    title="Daily Note Entry",
+    description="Generate or sync a clean Markdown/Obsidian daily note block for a date.",
+)
+def whoop_daily_note(date: str = "") -> str:
+    target = date.strip() or "today (determine the latest cycle's local date via get_whoop_today)"
+    return (
+        f"Generate a WHOOP daily note entry for {target} by calling "
+        "render_whoop_note(date=..., style='full', fresh=True). "
+        "If WHOOP_NOTES_DIR is configured or I provide a vault path, offer to call "
+        "sync_whoop_notes(...) with dry_run=True first so I can preview the change "
+        "before writing."
+    )
+
+
+@mcp.prompt(
+    title="Training Load & Recovery Balance",
+    description="Evaluate acute vs chronic strain load, HR zones, and recovery streaks.",
+)
+def whoop_training_load(days: int = 28) -> str:
+    return (
+        f"Call get_whoop_trends(days={days}, auto_sync=True) and analyze my "
+        "training load balance:\n"
+        "- Acute (7d) vs chronic (28d) strain average and ACWR status.\n"
+        "- Workout count, total minutes, sport mix, Zone 2 %, and high-intensity %.\n"
+        "- Recovery zone streaks and any strain/HRV anomalies.\n"
+        "- Correlations between strain/steps and next-day recovery.\n"
+        "Ground every claim in returned numbers; do not invent missing metrics."
+    )
+
+
 # ---------- Entry point ----------
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Console-script entry point. Registered as ``whoop-mcp`` via pyproject."""
-    logger.info("Starting WHOOP MCP server v%s", SERVER_VERSION)
+    parser = argparse.ArgumentParser(
+        prog="whoop-mcp",
+        description="Run the WHOOP MCP server (stdio by default, or optional streamable-http).",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default="stdio",
+        help="MCP transport protocol (default: stdio).",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host for streamable-http transport (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Bind port for streamable-http transport (default: 8765).",
+    )
+    args = parser.parse_args(argv)
+
+    logger.info("Starting WHOOP MCP server v%s (transport=%s)", SERVER_VERSION, args.transport)
     _get_client()
     _get_store()
-    mcp.run()
+    if args.transport == "streamable-http":
+        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

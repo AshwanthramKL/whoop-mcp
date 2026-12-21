@@ -32,21 +32,29 @@ If they ask about a single recent day, use `mcp__whoop__get_whoop_daily_summary`
 
 Follow these steps in order. Each step takes one MCP tool call.
 
-### 1. Freshen the cache
+### 1. Compute deterministic trends first (fast path)
 
 ```
-mcp__whoop__sync_whoop()
+mcp__whoop__get_whoop_trends(days=30, auto_sync=True)
 ```
 
-Confirm `status == "success"`. Report per-resource upsert counts briefly to the user ("synced 0 new cycles, 2 new sleeps, 1 new workout").
+This refreshes the cache incrementally (48h lookback) and computes exact
+baselines (including `step_count`), midnight-safe bedtime/waketime
+consistency, ACWR training load (`acute_7d_avg_strain` /
+`chronic_28d_avg_strain`), HR zone distribution, recovery streaks,
+anomalies, and four correlations in Python — **trust these numbers
+instead of doing mental arithmetic over raw JSON.**
 
-### 2. Decide the window
+For a single morning snapshot with 30-day deltas and factual flags, call:
 
-Default to **30 days** back from today (UTC). Override to whatever the user asked for (7d, 90d, "this month"). Compute `start` and `end` as ISO-8601 dates.
+```
+mcp__whoop__get_whoop_today(fresh=True)
+```
 
-### 3. Pull the four resource streams
+### 2. Optional drill-down & notes sync
 
-All from cache, all in parallel if your client supports it:
+Only pull raw lists when you need per-record dates for a chart/dashboard
+or want to inspect an anomaly in detail:
 
 ```
 mcp__whoop__list_whoop_cycles(start=..., end=..., fresh=False)
@@ -54,6 +62,10 @@ mcp__whoop__list_whoop_recoveries(start=..., end=..., fresh=False)
 mcp__whoop__list_whoop_sleeps(start=..., end=..., fresh=False)
 mcp__whoop__list_whoop_workouts(start=..., end=..., fresh=False)
 ```
+
+To push daily summaries into Obsidian/Markdown notes, use
+`mcp__whoop__render_whoop_note(date=..., style="full")` or
+`mcp__whoop__sync_whoop_notes(..., dry_run=True)` first to preview.
 
 If any resource returns an empty list, surface it ("no recoveries scored in the last 30 days — likely because cycles haven't been processed yet"). Don't silently skip.
 

@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-21
+### Added
+- **Deterministic health analytics engine (`src/whoop_analytics.py`).** Pure SQLite computation for personal baselines (including WHOOP v2 `step_count`), midnight-safe circular bedtime/waketime consistency, ACWR 7d/28d training load and HR zone distribution, recovery zone streaks, anomaly detection (recovery, HRV, RHR, skin temp, short sleep, high strain), and four Pearson + top/bottom-20% correlations (sleep → recovery, strain → next-day recovery, bedtime → HRV, steps → next-day recovery). Exposed as `get_whoop_trends` and `get_whoop_today` tools plus `whoop://analytics/today` and `whoop://analytics/trends/{days}` resources.
+- **Markdown / Obsidian notes sync (`src/whoop_notes.py`).** Renders flattened daily summaries into flat `whoop_*` YAML frontmatter properties and marker-delimited Markdown blocks (`full`, `compact`, `callout`), merging surgically and idempotently without touching user prose, wikilinks, comments, or non-`whoop_*` frontmatter keys. Exposed as `render_whoop_note`, `sync_whoop_notes`, `whoop://notes/daily/{date}`, and the `whoop-mcp-sync-notes` console script (`WHOOP_NOTES_DIR` default).
+- **WHOOP v2 `step_count` on `Cycle`** (added by WHOOP on 2026-09-23 under the existing `read:cycles` scope).
+- **Native MCP Prompts (4):** `whoop_morning_briefing`, `whoop_weekly_review`, `whoop_daily_note`, `whoop_training_load`.
+- **MCP `ToolAnnotations`** on all 21 tools (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`) so MCP clients can auto-approve read-only calls.
+- **Optional `--transport streamable-http`** (`--host`, `--port`, default `127.0.0.1:8765`) in `whoop-mcp` alongside the default `stdio` transport.
+- **`whoop-mcp-oauth --revoke`** flag calling WHOOP's `DELETE /developer/v2/user/access` endpoint (best-effort) before clearing local tokens.
+- **`sync_whoop(force=True)`** and `WhoopStore.upsert_records(..., force=True)` to refresh historical rows with newly added upstream fields even when `updated_at` has not advanced.
+- **Schema v2 offline migration (`SCHEMA_VERSION = 2`)** with `WhoopStore.recompute_flat_json()`, automatically re-flattening stale v1 `flat_json` rows from cached `raw_json`.
+- **Automatic 401 retry with single locked token refresh** in `WhoopClient._request` via `TokenManager.force_refresh_access_token_async()`.
+
+### Changed
+- **Upgraded to `mcp>=2.0.0` (`MCPServer`)** and bumped `requires-python` to `>=3.11` (required by the official MCP Python SDK v2). CI matrix updated to Python 3.11, 3.12, 3.13.
+- **Incremental sync now applies a 48-hour lookback buffer** (`INCREMENTAL_LOOKBACK`) to stored `MAX(updated_at)` cursors so retroactively logged workouts or rescored sleeps are picked up while remaining idempotent. Explicit `since=` overrides remain verbatim.
+- **`WhoopClient` now uses async token refresh (`get_valid_access_token_async`)** and sends a dynamic `User-Agent: WHOOP-MCP-Server/<version>` header instead of hardcoded `0.2.0`.
+- **`TokenManager.save_tokens()` now writes atomically** (`tempfile` + `chmod 0o600` + `os.fsync` + `os.replace`) with UTC-aware ISO-8601 timestamps (preserving compatibility with legacy naive timestamps).
+- **Moved `pyarrow>=15.0.0` into `pyproject.toml` dependencies** so `uvx`/`pip install whoop-mcp` Parquet exports work out of the box.
+- **Updated `PRIVACY.md`, `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `server.json`, `.env.example`, and `skills/whoop-insights/SKILL.md`** for v0.9.0.
+
+### Fixed
+- **Live install breakage on `mcp` 2.x** (`ModuleNotFoundError: No module named 'mcp.server.fastmcp'`) caused by unpinned `mcp>=1.0.0`.
+- **Missing `pyarrow` in `pyproject.toml`** causing `EXPORT_ERROR` on Parquet exports for `uvx`/`pip` installs.
+- **100% CPU busy-spin loop** in `setup_direct_oauth.py` while waiting for browser OAuth callback (replaced with `threading.Event.wait(timeout=300)`).
+- **`get_whoop_daily_summary` non-UTC bucketing, missing naps, and missing write-through caching.** Now queries a ±14h window, matches on `start_local` (falling back to UTC), returns `naps`, and writes fetched records back to SQLite.
+- **`src/config.py` stale `WHOOP_SCOPES`** (was missing `read:cycles` and `read:body_measurement`).
+
+### Removed
+- **`requests` dependency** (replaced everywhere with `httpx`, already a core dependency).
+- **Dead legacy constants** (`CACHE_STORAGE_PATH`, `CACHE_DURATION`, `LOG_LEVEL`, `LOG_FILE`) in `src/config.py`.
+
 ## [0.8.5] - 2026-04-23
 ### Added
 - **`whoop-mcp-install-skills` console script.** Closes [#6](https://github.com/AshwanthramKL/whoop-mcp/issues/6). One command installs the bundled `whoop-insights` skill into `~/.claude/skills/` so Claude Code (and Cursor / Windsurf / Zed) auto-discover it. Works for every install path — `uvx`, `pipx`, `pip`, git clone — by fetching from the canonical GitHub repo over HTTPS. `--source <path>` flag for repo-native developers iterating on the skill itself; `--target <dir>` to override the install location. New module: `src/whoop_install_skills.py`.

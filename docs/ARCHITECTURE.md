@@ -11,8 +11,9 @@ One page. Read this before `whoop_mcp_server.py`.
                 │ stdio: JSON-RPC over stdin/stdout │
                 ▼                              ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ whoop_mcp_server.py  —  17 tools + 9 resources              │
-│  · parse args → call client/store → flatten → envelope      │
+│ whoop_mcp_server.py  —  21 tools + 12 resources + 4 prompts │
+│  · MCPServer (mcp>=2.0.0) + ToolAnnotations                 │
+│  · parse args → call client/store/analytics/notes → envelope│
 │  · error envelope: tools never raise                        │
 │  · structured logs to stderr only                           │
 └────────┬──────────────────┬───────────────┬─────────────────┘
@@ -195,10 +196,10 @@ to `CHANGELOG.md` under `### Changed` or `### Fixed`.
 | Want to add | Where it goes |
 |------|------|
 | A new WHOOP endpoint | `whoop_client.py` + `whoop_models.py` + a new tool in `whoop_mcp_server.py` |
-| A new derived/joined tool | `whoop_mcp_server.py` only; compose existing client/store calls |
+| A new derived/joined tool | `whoop_analytics.py` / `whoop_notes.py` + thin wrapper in `whoop_mcp_server.py` |
 | A new output format | `whoop_export.py` + dispatch entry |
 | A new MCP resource URI | `whoop_mcp_server.py` `@mcp.resource(...)` block |
-| A migration / schema change | `whoop_store.py` `init_schema`, bump `PRAGMA user_version` |
+| A migration / schema change | `whoop_store.py` `init_schema` (currently `SCHEMA_VERSION = 2`), bump `PRAGMA user_version` |
 | A new env var | `config.py` and a README "Operations" entry |
 
 ## Not on the diagram (intentional)

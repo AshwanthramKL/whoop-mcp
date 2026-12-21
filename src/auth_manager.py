@@ -6,9 +6,11 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime, timedelta
+import tempfile
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from cryptography.fernet import Fernet
 
 from config import (
@@ -21,6 +23,26 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_dt_utc(value: str) -> datetime:
+    """Parse an ISO-8601 timestamp into a UTC-aware datetime.
+
+    Legacy token files stored naive local timestamps; interpret naive
+    values in the host's local timezone before converting to UTC so
+    existing tokens keep working cleanly across upgrades.
+    """
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.astimezone(UTC)
+    return dt.astimezone(UTC)
+
+
+def _resolve_credentials() -> tuple[str, str]:
+    """Return (client_id, client_secret), checking module globals then env."""
+    client_id = WHOOP_CLIENT_ID or os.getenv("WHOOP_CLIENT_ID", "")
+    client_secret = WHOOP_CLIENT_SECRET or os.getenv("WHOOP_CLIENT_SECRET", "")
+    return client_id, client_secret
 
 
 class TokenManager:
@@ -63,11 +85,12 @@ class TokenManager:
         return self.fernet.decrypt(encrypted_data.encode()).decode()
 
     def save_tokens(self, tokens: dict[str, Any]) -> None:
-        """Save tokens to encrypted storage"""
+        """Save tokens atomically to encrypted storage (mode 0o600)."""
+        tmp_path: str | None = None
         try:
-            # Calculate expiration time
+            now = datetime.now(UTC)
             expires_in = tokens.get("expires_in", 3600)  # Default 1 hour
-            expires_at = datetime.now() + timedelta(seconds=expires_in)
+            expires_at = now + timedelta(seconds=expires_in)
 
             # Prepare data for storage
             token_data = {
@@ -75,19 +98,33 @@ class TokenManager:
                 "refresh_token": self._encrypt_data(tokens.get("refresh_token", "")),
                 "token_type": tokens.get("token_type", "Bearer"),
                 "expires_at": expires_at.isoformat(),
-                "created_at": datetime.now().isoformat(),
+                "created_at": now.isoformat(),
             }
 
-            # Save to file
-            with open(self.storage_path, "w") as f:
-                json.dump(token_data, f, indent=2)
-
-            # Restrict file permissions
+            target_dir = os.path.dirname(self.storage_path) or "."
+            os.makedirs(target_dir, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=target_dir, prefix=".tokens.", suffix=".tmp")
+            try:
+                os.chmod(tmp_path, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(token_data, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except Exception:
+                # If os.fdopen never took ownership, fd may still be open; ignore errors.
+                raise
+            os.replace(tmp_path, self.storage_path)
+            tmp_path = None
             os.chmod(self.storage_path, 0o600)
 
             logger.info("Tokens saved successfully")
 
         except Exception as e:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             logger.error(f"Failed to save tokens: {e}")
             raise
 
@@ -140,10 +177,10 @@ class TokenManager:
     def is_token_expired(self, tokens: dict[str, Any]) -> bool:
         """Check if access token is expired"""
         try:
-            expires_at = datetime.fromisoformat(tokens["expires_at"])
+            expires_at = _parse_dt_utc(tokens["expires_at"])
             # Consider token expired 5 minutes before actual expiration
             buffer_time = timedelta(minutes=5)
-            return datetime.now() + buffer_time >= expires_at
+            return datetime.now(UTC) + buffer_time >= expires_at
         except Exception:
             return True
 
@@ -177,19 +214,18 @@ class TokenManager:
         - 5xx / network error -> ``None`` without clearing stored tokens.
         """
         try:
-            import requests
-
-            if not WHOOP_CLIENT_ID or not WHOOP_CLIENT_SECRET:
+            client_id, client_secret = _resolve_credentials()
+            if not client_id or not client_secret:
                 logger.error("WHOOP_CLIENT_ID / WHOOP_CLIENT_SECRET not set")
                 return None
 
-            response = requests.post(
+            response = httpx.post(
                 OAUTH_REFRESH_URL,
                 data={
                     "grant_type": "refresh_token",
                     "refresh_token": refresh_token,
-                    "client_id": WHOOP_CLIENT_ID,
-                    "client_secret": WHOOP_CLIENT_SECRET,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
                     "scope": "offline",
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -253,6 +289,42 @@ class TokenManager:
                 return refreshed.get("access_token")
             return None
 
+    async def force_refresh_access_token_async(
+        self, *, failed_token: str | None = None
+    ) -> str | None:
+        """Force an OAuth refresh under the per-instance lock.
+
+        If another coroutine already refreshed the stored token (so the
+        on-disk token is valid and differs from ``failed_token``), reuse
+        that token instead of hitting the token endpoint again.
+        """
+        if self._refresh_lock is None:
+            self._refresh_lock = asyncio.Lock()
+
+        async with self._refresh_lock:
+            tokens = self.load_tokens()
+            if not tokens:
+                return None
+            current = tokens.get("access_token")
+            if (
+                failed_token is not None
+                and current
+                and current != failed_token
+                and not self.is_token_expired(tokens)
+            ):
+                return current
+            refresh_token = tokens.get("refresh_token") or ""
+            if not refresh_token:
+                return None
+            try:
+                refreshed = await asyncio.to_thread(self.refresh_tokens, refresh_token)
+            except Exception as e:
+                logger.error(f"Forced async refresh failed: {e}")
+                return None
+            if refreshed:
+                return refreshed.get("access_token")
+            return None
+
     def clear_tokens(self) -> None:
         """Clear stored tokens"""
         try:
@@ -268,23 +340,22 @@ class TokenManager:
         if not tokens:
             return {"status": "no_tokens"}
 
+        now = datetime.now(UTC)
         # Handle different token formats
-        if "expires_at" in tokens:
-            expires_at = datetime.fromisoformat(tokens["expires_at"])
+        if tokens.get("expires_at"):
+            expires_at = _parse_dt_utc(tokens["expires_at"])
         elif "timestamp" in tokens and "expires_in" in tokens:
-            # New format with timestamp and expires_in
-            created_at = datetime.fromtimestamp(tokens["timestamp"])
+            created_at = datetime.fromtimestamp(tokens["timestamp"], tz=UTC)
             expires_at = created_at + timedelta(seconds=tokens["expires_in"])
         else:
-            # Default to 1 hour from now if no expiry info
-            expires_at = datetime.now() + timedelta(hours=1)
+            expires_at = now + timedelta(hours=1)
 
-        is_expired = datetime.now() > expires_at
+        is_expired = now > expires_at
 
         return {
             "status": "expired" if is_expired else "valid",
             "expires_at": expires_at.isoformat(),
-            "created_at": tokens.get("created_at", datetime.now().isoformat()),
+            "created_at": tokens.get("created_at", now.isoformat()),
             "token_type": tokens.get("token_type", "Bearer"),
             "has_refresh_token": bool(tokens.get("refresh_token")),
         }

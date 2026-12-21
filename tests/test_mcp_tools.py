@@ -189,19 +189,23 @@ async def test_all_list_tools_never_raise(stub_client):
         assert "error" in out
 
 
-# ----- FastMCP schema checks -----
+# ----- MCP v2 schema, annotations, new tools & prompts checks -----
 
 
-def _tool_schema(tool_name: str) -> dict:
-    """Pull the FastMCP input schema for a registered tool."""
-    tm = server.mcp._tool_manager
-    # FastMCP stores tools keyed by name in _tools
-    tool = tm._tools[tool_name]
-    return tool.parameters
+async def _list_tools_map() -> dict:
+    tools = await server.mcp.list_tools()
+    return {t.name: t for t in tools}
 
 
-def test_list_cycles_schema_has_start_end_limit():
-    schema = _tool_schema("list_whoop_cycles")
+async def _tool_schema(tool_name: str) -> dict:
+    """Pull the MCP v2 input schema for a registered tool."""
+    tools = await _list_tools_map()
+    return tools[tool_name].input_schema
+
+
+@pytest.mark.asyncio
+async def test_list_cycles_schema_has_start_end_limit():
+    schema = await _tool_schema("list_whoop_cycles")
     props = schema.get("properties", {})
     assert "start" in props
     assert "end" in props
@@ -213,16 +217,18 @@ def test_list_cycles_schema_has_start_end_limit():
     assert "limit" not in required
 
 
-def test_get_cycle_schema_requires_cycle_id():
-    schema = _tool_schema("get_whoop_cycle")
+@pytest.mark.asyncio
+async def test_get_cycle_schema_requires_cycle_id():
+    schema = await _tool_schema("get_whoop_cycle")
     props = schema.get("properties", {})
     assert "cycle_id" in props
     required = schema.get("required", []) or []
     assert "cycle_id" in required
 
 
-def test_expected_tools_registered():
-    expected = {
+@pytest.mark.asyncio
+async def test_expected_tools_registered_with_annotations():
+    read_tools = {
         "get_whoop_auth_status",
         "get_whoop_profile",
         "get_whoop_body_measurement",
@@ -236,7 +242,111 @@ def test_expected_tools_registered():
         "list_whoop_workouts",
         "get_whoop_workout",
         "get_whoop_daily_summary",
+        "get_whoop_events",
+        "health_check",
+        "get_whoop_trends",
+        "get_whoop_today",
+        "render_whoop_note",
     }
-    registered = set(server.mcp._tool_manager._tools.keys())
-    missing = expected - registered
-    assert not missing, f"Missing tools: {missing}"
+    write_tools = {
+        "sync_whoop",
+        "export_whoop",
+        "sync_whoop_notes",
+    }
+    expected = read_tools | write_tools
+    tools = await _list_tools_map()
+    assert set(tools.keys()) == expected
+
+    for name in read_tools:
+        ann = tools[name].annotations
+        assert ann is not None, f"missing annotations on {name}"
+        assert ann.read_only_hint is True, f"{name} should be read_only_hint=True"
+        assert ann.destructive_hint is False
+
+    for name in write_tools:
+        ann = tools[name].annotations
+        assert ann is not None, f"missing annotations on {name}"
+        assert ann.read_only_hint is False, f"{name} should be read_only_hint=False"
+        assert ann.destructive_hint is False
+
+
+@pytest.mark.asyncio
+async def test_analytics_and_notes_tools_end_to_end(tmp_path):
+    from whoop_models import Cycle, Recovery
+
+    store = server._get_store()
+    c_raw = {
+        "id": 99,
+        "start": "2026-12-20T01:30:00Z",
+        "end": "2026-12-20T18:00:00Z",
+        "timezone_offset": "+05:30",
+        "updated_at": "2026-12-20T18:05:00Z",
+        "score_state": "SCORED",
+        "step_count": 10000,
+        "score": {
+            "strain": 11.0,
+            "kilojoule": 7500.0,
+            "average_heart_rate": 66,
+            "max_heart_rate": 150,
+        },
+    }
+    r_raw = {
+        "cycle_id": 99,
+        "sleep_id": "s99",
+        "updated_at": "2026-12-20T02:00:00Z",
+        "score_state": "SCORED",
+        "score": {
+            "recovery_score": 81.0,
+            "resting_heart_rate": 53.0,
+            "hrv_rmssd_milli": 64.0,
+            "spo2_percentage": 97.5,
+            "skin_temp_celsius": 33.9,
+            "user_calibrating": False,
+        },
+    }
+    store.upsert_records("cycles", [(c_raw, Cycle.model_validate(c_raw).flatten())])
+    store.upsert_records("recoveries", [(r_raw, Recovery.model_validate(r_raw).flatten())])
+
+    trends = await server.get_whoop_trends(days=30, end_date="2026-12-20")
+    assert trends["baselines"]["step_count"]["median"] == 10000
+
+    bad_trends = await server.get_whoop_trends(days=2)
+    assert bad_trends["error"]["code"] == "VALIDATION_ERROR"
+
+    today = await server.get_whoop_today(fresh=False)
+    assert today["date"] == "2026-12-20"
+    assert today["readiness_zone"] == "green"
+
+    note = await server.render_whoop_note(date="2026-12-20", style="compact")
+    assert note["properties"]["whoop_recovery"] == 81
+    assert "whoop-mcp:start" in note["markdown"]
+
+    missing_dir = await server.sync_whoop_notes(notes_dir="", sync_api_first=False)
+    assert missing_dir["error"]["code"] == "VALIDATION_ERROR"
+
+    vault = tmp_path / "vault"
+    sync_res = await server.sync_whoop_notes(
+        notes_dir=str(vault),
+        start="2026-12-20",
+        end="2026-12-20",
+        sync_api_first=False,
+    )
+    assert sync_res["status"] == "success"
+    assert sync_res["counts"]["created"] == 1
+    assert (vault / "2026-12-20.md").is_file()
+
+
+@pytest.mark.asyncio
+async def test_prompts_registered_and_render():
+    prompts = await server.mcp.list_prompts()
+    names = {p.name for p in prompts}
+    assert names == {
+        "whoop_morning_briefing",
+        "whoop_weekly_review",
+        "whoop_daily_note",
+        "whoop_training_load",
+    }
+    res = await server.mcp.get_prompt("whoop_weekly_review", {"days": 14})
+    assert "14" in res.messages[0].content.text
+    note_prompt = await server.mcp.get_prompt("whoop_daily_note", {"date": "2026-12-20"})
+    assert "2026-12-20" in note_prompt.messages[0].content.text

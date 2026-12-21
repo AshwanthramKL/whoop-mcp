@@ -30,6 +30,11 @@ import httpx
 from auth_manager import TokenManager
 from config import REQUEST_TIMEOUT, WHOOP_API_BASE
 
+try:
+    from __version__ import __version__ as _CLIENT_VERSION  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - defensive fallback
+    _CLIENT_VERSION = "0.9.0"
+
 __all__ = [
     "AuthError",
     "NotFoundError",
@@ -258,10 +263,11 @@ class WhoopClient:
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
-        headers = self._auth_headers(path)
+        headers = await self._auth_headers(path)
 
         attempt_5xx = 0
         attempt_429 = 0
+        retried_auth = False
         while True:
             try:
                 response = await self._client.request(method, url, headers=headers, params=params)
@@ -279,6 +285,17 @@ class WhoopClient:
                     raise UpstreamError("UPSTREAM_ERROR", status, f"invalid JSON: {e}", path) from e
 
             if status == 401:
+                if not retried_auth:
+                    failed_token = headers["Authorization"].removeprefix("Bearer ").strip() or None
+                    try:
+                        headers = await self._auth_headers(
+                            path, force_refresh=True, failed_token=failed_token
+                        )
+                    except AuthError:
+                        raise AuthError("AUTH_FAILED", 401, "authentication failed", path) from None
+                    retried_auth = True
+                    _log("auth_retry_after_401", endpoint=path)
+                    continue
                 raise AuthError("AUTH_FAILED", 401, "authentication failed", path)
             if status == 404:
                 raise NotFoundError("NOT_FOUND", 404, "resource not found", path)
@@ -321,14 +338,25 @@ class WhoopClient:
             # Any other 4xx is a client-side error; no retry.
             raise UpstreamError("UPSTREAM_ERROR", status, f"unexpected status {status}", path)
 
-    def _auth_headers(self, path: str) -> dict[str, str]:
-        token = self.token_manager.get_valid_access_token()
+    async def _auth_headers(
+        self,
+        path: str,
+        *,
+        force_refresh: bool = False,
+        failed_token: str | None = None,
+    ) -> dict[str, str]:
+        if force_refresh:
+            token = await self.token_manager.force_refresh_access_token_async(
+                failed_token=failed_token
+            )
+        else:
+            token = await self.token_manager.get_valid_access_token_async()
         if not token:
             raise AuthError("AUTH_FAILED", 0, "no valid access token", path)
         return {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
-            "User-Agent": "WHOOP-MCP-Server/0.2.0",
+            "User-Agent": f"WHOOP-MCP-Server/{_CLIENT_VERSION}",
         }
 
 

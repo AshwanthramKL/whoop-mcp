@@ -407,8 +407,9 @@ async def test_events_store_error_is_envelope(seeded_store: WhoopStore, monkeypa
 
 
 async def _read_resource(uri: str) -> str:
-    r = await server.mcp._resource_manager.get_resource(uri)
-    return await r.read()
+    contents = await server.mcp.read_resource(uri)
+    first = next(iter(contents))
+    return str(first.content)
 
 
 async def test_events_resource_two_arg(seeded_store: WhoopStore):

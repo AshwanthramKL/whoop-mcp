@@ -364,5 +364,67 @@ async def test_daily_summary_bad_date_returns_validation_error(stub_client):
 # ---------- tool is registered ----------
 
 
-def test_daily_summary_tool_registered():
-    assert "get_whoop_daily_summary" in server.mcp._tool_manager._tools
+@pytest.mark.asyncio
+async def test_daily_summary_tool_registered():
+    tools = await server.mcp.list_tools()
+    assert "get_whoop_daily_summary" in {t.name for t in tools}
+
+
+# ---------- local timezone matching, write-through cache, naps ----------
+
+
+@pytest.mark.asyncio
+async def test_daily_summary_local_tz_matching_naps_and_write_through(stub_client):
+    """Workout at 2026-04-20T19:00:00Z is 2026-04-21T00:30:00+05:30 local (IST).
+
+    daily_summary('2026-04-21') must include that workout, capture naps, and
+    write fetched records through to SQLite so a subsequent fresh=False read
+    hits the cache with zero API calls.
+    """
+    cycle = _cycle(400, "2026-04-20T22:00:00.000Z", "2026-04-21T18:00:00.000Z")
+    cycle["timezone_offset"] = "+05:30"
+    rec = _recovery(400, "s-400-main")
+    main_sleep = _sleep(
+        "s-400-main",
+        400,
+        "2026-04-20T18:00:00.000Z",
+        "2026-04-21T01:30:00.000Z",
+        nap=False,
+        in_bed_milli=27000000,
+    )
+    main_sleep["timezone_offset"] = "+05:30"
+    nap = _sleep(
+        "s-400-nap",
+        400,
+        "2026-04-21T08:00:00.000Z",
+        "2026-04-21T08:30:00.000Z",
+        nap=True,
+        in_bed_milli=1800000,
+    )
+    nap["timezone_offset"] = "+05:30"
+    ist_workout = _workout("w-ist", "2026-04-20T19:00:00.000Z", "2026-04-20T19:45:00.000Z")
+    ist_workout["timezone_offset"] = "+05:30"
+
+    stub_client.list_cycles.return_value = [cycle]
+    stub_client.get_cycle_recovery.return_value = rec
+    stub_client.list_sleeps.return_value = [main_sleep, nap]
+    stub_client.list_workouts.return_value = [ist_workout]
+
+    live = await server.get_whoop_daily_summary("2026-04-21", fresh=True)
+    assert live["cycle"]["id"] == 400
+    assert live["sleep"]["id"] == "s-400-main"
+    assert [n["id"] for n in live["naps"]] == ["s-400-nap"]
+    assert [w["id"] for w in live["workouts"]] == ["w-ist"]
+
+    # Reset mocks and confirm fresh=False serves strictly from cache.
+    stub_client.list_cycles.reset_mock()
+    stub_client.get_cycle_recovery.reset_mock()
+    stub_client.list_sleeps.reset_mock()
+    stub_client.list_workouts.reset_mock()
+
+    cached = await server.get_whoop_daily_summary("2026-04-21", fresh=False)
+    assert cached["cycle"]["id"] == 400
+    assert [n["id"] for n in cached["naps"]] == ["s-400-nap"]
+    assert [w["id"] for w in cached["workouts"]] == ["w-ist"]
+    stub_client.list_cycles.assert_not_called()
+    stub_client.get_cycle_recovery.assert_not_called()

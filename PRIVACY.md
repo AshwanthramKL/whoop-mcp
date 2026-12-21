@@ -22,17 +22,31 @@ a hosted service. No telemetry leaves your computer.
   each, disable with `WHOOP_LOG_FILE=""`).
 - Optional exports, only to paths you explicitly pass to
   `export_whoop`.
+- Optional Markdown/Obsidian daily notes, only inside the directory you
+  explicitly pass to `sync_whoop_notes` / `whoop-mcp-sync-notes` or
+  configure via `WHOOP_NOTES_DIR`.
 
 ## What this server sends over the network
 
-- OAuth refresh POSTs to `https://api.prod.whoop.com/oauth/oauth2/token`.
+- OAuth refresh POSTs to `https://api.prod.whoop.com/oauth/oauth2/token`
+  (and optional revoke DELETEs to
+  `https://api.prod.whoop.com/developer/v2/user/access` when you run
+  `whoop-mcp-oauth --revoke`).
 - Authenticated `GET` requests to the WHOOP v2 API at
   `https://api.prod.whoop.com/developer/v2`.
+- When calling `health_check(live=True)` (and unless
+  `WHOOP_UPDATE_CHECK=false`), an unauthenticated `GET` to
+  `https://pypi.org/pypi/whoop-mcp/json` to check whether a newer
+  release is available.
+- When you manually run `whoop-mcp-install-skills` (without `--source`),
+  unauthenticated `GET`s to `raw.githubusercontent.com` to fetch the
+  bundled skill files.
 
-That's it. There are **no** calls to third-party services, analytics
-backends, Anthropic, OpenAI, telemetry collectors, crash reporters, or
-advertising networks. There is no webhook endpoint and no inbound
-network socket.
+No WHOOP data, identifiers, tokens, or telemetry ever leave your machine
+to any third-party service, analytics backend, crash reporter, or ad
+network. There is no webhook endpoint and no inbound network socket by
+default (optional `--transport streamable-http` binds only to
+`127.0.0.1` unless you explicitly override `--host`).
 
 ## What this server does NOT log
 

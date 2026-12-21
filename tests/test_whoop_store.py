@@ -518,3 +518,89 @@ def test_snapshot_idempotent_sync_produces_no_events(store: WhoopStore):
         )
     )
     assert events == []
+
+
+# ---------- Schema v2 migration & force upsert ----------
+
+
+def test_schema_v1_to_v2_migration_reflattens_stale_rows(tmp_path: Path):
+    """Upgrading a v1 DB re-flattens cached raw_json into v2 flat_json."""
+    import json
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v1.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE cycles (
+            id TEXT PRIMARY KEY,
+            start TEXT,
+            "end" TEXT,
+            updated_at TEXT NOT NULL,
+            score_state TEXT,
+            cycle_id TEXT,
+            raw_json TEXT NOT NULL,
+            flat_json TEXT NOT NULL
+        )
+        """
+    )
+    raw = {
+        "id": 77,
+        "start": "2026-09-25T23:30:00.000Z",
+        "end": "2026-09-26T22:00:00.000Z",
+        "timezone_offset": "+05:30",
+        "updated_at": "2026-09-26T22:05:00.000Z",
+        "score_state": "SCORED",
+        "step_count": 9876,
+        "score": {
+            "strain": 11.2,
+            "kilojoule": 8000.0,
+            "average_heart_rate": 68,
+            "max_heart_rate": 155,
+        },
+    }
+    # Simulate old v0.8.3 flat_json missing start_utc/start_local/step_count.
+    stale_flat = {"id": 77, "start": raw["start"], "end": raw["end"], "strain": 11.2}
+    conn.execute(
+        'INSERT INTO cycles (id, start, "end", updated_at, score_state, cycle_id, raw_json, flat_json) '
+        "VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+        (
+            "77",
+            raw["start"],
+            raw["end"],
+            raw["updated_at"],
+            "SCORED",
+            json.dumps(raw),
+            json.dumps(stale_flat),
+        ),
+    )
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+
+    with WhoopStore(str(db_path)) as migrated:
+        row = migrated.get_by_id("cycles", id="77")
+        assert row is not None
+        assert row["start_utc"] == "2026-09-25T23:30:00.000Z"
+        assert row["start_local"] == "2026-09-26T05:00:00+05:30"
+        assert row["step_count"] == 9876
+        assert "start" not in row
+        assert migrated._connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_upsert_force_overwrites_same_updated_at(store: WhoopStore):
+    raw = _raw_cycle(42, "2026-09-25T00:00:00Z", "2026-09-26T00:00:00Z", "2026-09-26T06:00:00Z")
+    flat = _flat_cycle(42, raw["start"], raw["end"])
+    assert store.upsert_records("cycles", [(raw, flat)]) == 1
+
+    # Same updated_at, newly populated step_count.
+    raw_with_steps = dict(raw, step_count=12345)
+    flat_with_steps = dict(flat, step_count=12345)
+
+    # Without force, staleness guard skips it.
+    assert store.upsert_records("cycles", [(raw_with_steps, flat_with_steps)]) == 0
+    assert store.get_by_id("cycles", id="42").get("step_count") is None
+
+    # With force=True, it overwrites cleanly.
+    assert store.upsert_records("cycles", [(raw_with_steps, flat_with_steps)], force=True) == 1
+    assert store.get_by_id("cycles", id="42")["step_count"] == 12345

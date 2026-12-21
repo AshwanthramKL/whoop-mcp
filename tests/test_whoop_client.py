@@ -382,3 +382,61 @@ async def test_list_cycles_authorization_header_sent():
     await client.list_cycles()
     assert route.called
     assert route.calls.last.request.headers["authorization"] == "Bearer test-access-token"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_401_retries_once_after_successful_force_refresh(monkeypatch, fixture_loader):
+    import auth_manager
+
+    payload = fixture_loader("profile")
+    refresh_calls = {"n": 0}
+
+    async def _fake_force_refresh(self, *, failed_token=None):
+        refresh_calls["n"] += 1
+        assert failed_token == "test-access-token"
+        return "refreshed-token"
+
+    monkeypatch.setattr(
+        auth_manager.TokenManager, "force_refresh_access_token_async", _fake_force_refresh
+    )
+
+    seen_auth: list[str] = []
+
+    def _responder(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers["authorization"])
+        if len(seen_auth) == 1:
+            return httpx.Response(401, text="expired")
+        return httpx.Response(200, json=payload)
+
+    respx.get(f"{V2}/user/profile/basic").mock(side_effect=_responder)
+    client = WhoopClient()
+    result = await client.get_profile()
+    assert result == payload
+    assert refresh_calls["n"] == 1
+    assert seen_auth == ["Bearer test-access-token", "Bearer refreshed-token"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_401_when_force_refresh_returns_none_raises_auth_error():
+    route = respx.get(f"{V2}/user/profile/basic").mock(return_value=httpx.Response(401, text="no"))
+    client = WhoopClient()
+    with pytest.raises(AuthError):
+        await client.get_profile()
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_user_agent_matches_package_version():
+    import __version__ as version_mod
+
+    route = respx.get(f"{V2}/user/profile/basic").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    client = WhoopClient()
+    await client.get_profile()
+    assert route.calls.last.request.headers["user-agent"] == (
+        f"WHOOP-MCP-Server/{version_mod.__version__}"
+    )
