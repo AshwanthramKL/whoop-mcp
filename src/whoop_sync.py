@@ -26,9 +26,7 @@ Design notes
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import sys
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,17 +55,11 @@ EARLIEST_DATE = "2010-01-01T00:00:00Z"
 INCREMENTAL_LOOKBACK = timedelta(hours=48)
 
 logger = logging.getLogger("whoop_sync")
-if not logger.handlers:
-    _h = logging.StreamHandler(sys.stderr)
-    _h.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(_h)
-    logger.setLevel(logging.INFO)
 
 
 def _log(event: str, **fields: Any) -> None:
-    payload = {"event": event, **fields}
     try:
-        logger.info(json.dumps(payload, default=str))
+        logger.info(event, extra={"event": event, **fields})
     except Exception:  # pragma: no cover
         pass
 

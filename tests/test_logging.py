@@ -132,3 +132,28 @@ async def test_access_token_never_in_logs(tmp_path, monkeypatch, capsys):
     # Bearer <token> must not appear either
     assert "Bearer test-access-token" not in err
     assert "Bearer test-access-token" not in file_text
+
+
+def test_sync_and_client_logs_do_not_duplicate(monkeypatch, capsys):
+    _reset_logging(
+        monkeypatch,
+        WHOOP_LOG_FILE="",
+        WHOOP_LOG_JSON="true",
+        WHOOP_LOG_LEVEL="INFO",
+    )
+    import whoop_client
+    import whoop_logging
+    import whoop_sync
+
+    whoop_logging.setup()
+    whoop_sync._log("sync_complete", status="success")
+    whoop_client._log("retry", status=429)
+
+    lines = capsys.readouterr().err.strip().splitlines()
+    assert len(lines) == 2, f"expected 2 log lines (no duplicates), got {len(lines)}: {lines}"
+    first = json.loads(lines[0])
+    second = json.loads(lines[1])
+    assert first["event"] == "sync_complete"
+    assert first["status"] == "success"
+    assert second["event"] == "retry"
+    assert second["status"] == 429

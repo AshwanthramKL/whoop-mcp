@@ -89,7 +89,8 @@ def _percentile(values: list[float], pct: float) -> float | None:
 def _round_opt(value: float | None, ndigits: int = 2) -> float | None:
     if value is None:
         return None
-    return round(value, ndigits)
+    rounded = round(value, ndigits)
+    return 0.0 if rounded == 0 else rounded
 
 
 def _metric_stats(
@@ -119,7 +120,7 @@ def _metric_stats(
         "max": round(max(all_vals), ndigits),
         "recent_7d_median": _round_opt(r7_med, ndigits),
         "delta_7d_vs_window": _round_opt(delta, ndigits),
-        "z_score_7d": _round_opt(z7, ndigits),
+        "z_score_7d": _round_opt(z7, 2),
     }
 
 

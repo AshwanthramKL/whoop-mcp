@@ -300,3 +300,47 @@ def test_build_today_briefing_flags(seeded_store: WhoopStore):
         "high_sleep_debt",
         "high_acwr",
     }.issubset(set(brief["flags"]))
+
+
+def test_round_opt_normalizes_negative_zero_and_z_score_keeps_two_decimals(tmp_path: Path):
+    import math
+
+    from whoop_analytics import _round_opt
+
+    val = _round_opt(-0.001, 2)
+    assert val == 0.0
+    assert math.copysign(1.0, val) > 0
+
+    # Seed 30 days where recent 7d step median differs slightly from 30d median (0 < |z| < 0.5).
+    s = WhoopStore(str(tmp_path / "steps.db"))
+    s.init_schema()
+    end_d = datetime.strptime("2026-12-20", "%Y-%m-%d").replace(tzinfo=UTC)
+    for i in range(30):
+        day = end_d - timedelta(days=29 - i)
+        d_str = day.strftime("%Y-%m-%d")
+        # 8x4000, 7x7500 (recent 7d), 15x8500 -> median 8000, std ~1800, z7 ~ -0.28.
+        steps = 7500 if i >= 23 else (4000 if i < 8 else 8500)
+        c_raw = {
+            "id": 2000 + i,
+            "start": f"{d_str}T06:00:00Z",
+            "end": f"{d_str}T22:00:00Z",
+            "timezone_offset": "+00:00",
+            "updated_at": f"{d_str}T22:05:00Z",
+            "score_state": "SCORED",
+            "step_count": steps,
+            "score": {
+                "strain": 10.0,
+                "kilojoule": 7000.0,
+                "average_heart_rate": 65,
+                "max_heart_rate": 140,
+            },
+        }
+        s.upsert_records("cycles", [(c_raw, Cycle.model_validate(c_raw).flatten())])
+
+    trends = compute_trends(s, days=30, end_date="2026-12-20")
+    z7 = trends["baselines"]["step_count"]["z_score_7d"]
+    assert z7 is not None
+    assert z7 != 0.0
+    assert abs(z7) < 0.5
+    assert round(z7, 2) == z7
+    s.close()

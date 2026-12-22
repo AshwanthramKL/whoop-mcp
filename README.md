@@ -5,7 +5,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-compatible-6e6eff.svg)](https://modelcontextprotocol.io)
-[![Tests](https://img.shields.io/badge/tests-226%20passing-brightgreen.svg)](./tests)
+[![Tests](https://img.shields.io/badge/tests-228%20passing-brightgreen.svg)](./tests)
 
 A local Model Context Protocol (MCP) server that gives an LLM **read-only**
 access to your WHOOP fitness data. Authentication is direct OAuth against
@@ -107,7 +107,7 @@ cd whoop-mcp
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/pytest -q   # 226 tests, ~5s, all respx-mocked
+.venv/bin/pytest -q   # 228 tests, ~5s, all respx-mocked
 ```
 
 Then register with `-- /abs/path/to/whoop-mcp/.venv/bin/python /abs/path/to/whoop-mcp/src/whoop_mcp_server.py`.
@@ -494,7 +494,7 @@ server reads, writes, sends, and logs; and how to delete everything
 ## Development
 
 ```bash
-# Run the full test suite (226 tests).
+# Run the full test suite (228 tests).
 .venv/bin/pytest -q
 
 # Re-record fixtures (live calls, requires creds in env).
@@ -547,7 +547,7 @@ OAuth (no third-party proxy), the WHOOP v2 API, Pydantic-flattened
 responses, a local SQLite cache with incremental sync, cache-first
 reads, deterministic health analytics, Obsidian/Markdown notes sync,
 an event feed, exports (CSV/JSONL/Parquet), a `health_check` tool,
-structured JSON logging, and 226 tests. Licensed MIT — see
+structured JSON logging, and 228 tests. Licensed MIT — see
 [LICENSE](./LICENSE) for both copyright lines.
 
 ---

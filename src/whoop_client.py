@@ -19,9 +19,7 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import sys
 from datetime import datetime
 from typing import Any
 
@@ -46,11 +44,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-if not logger.handlers:
-    _handler = logging.StreamHandler(sys.stderr)
-    _handler.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(_handler)
-    logger.setLevel(logging.INFO)
 
 
 # ---------- Exceptions ----------
@@ -102,10 +95,9 @@ BACKOFF_SCHEDULE_S = (1, 2, 4)
 
 
 def _log(event: str, **fields: Any) -> None:
-    """Emit a structured log line to stderr."""
-    payload = {"event": event, **fields}
+    """Emit a structured log line via the configured root logger."""
     try:
-        logger.info(json.dumps(payload, default=str))
+        logger.info(event, extra={"event": event, **fields})
     except Exception:
         # Never let logging break the request path.
         pass
