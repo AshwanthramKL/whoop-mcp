@@ -68,7 +68,7 @@ try:
     # Single source of truth: package version.
     from __version__ import __version__ as SERVER_VERSION  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - defensive fallback for odd sys.paths
-    SERVER_VERSION = "0.9.1"
+    SERVER_VERSION = "0.9.2"
 
 # M6: configure structured JSON logging + rotating file handler once at
 # import time. Safe to re-call; ``whoop_logging.setup`` is idempotent.
@@ -1384,9 +1384,9 @@ async def _check_api(live: bool) -> dict[str, Any]:
     except TimeoutError:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
         return _component("fail", "timeout after 5s", latency_ms=latency_ms)
-    except AuthError:
+    except AuthError as e:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
-        return _component("fail", "auth failed (401)", latency_ms=latency_ms)
+        return _component("fail", f"auth failed: {e.message}", latency_ms=latency_ms)
     except WhoopAPIError as e:
         latency_ms = int((_time.perf_counter() - t0) * 1000)
         return _component("fail", f"{e.code}: {e.message[:120]}", latency_ms=latency_ms)

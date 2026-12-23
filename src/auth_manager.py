@@ -45,8 +45,19 @@ def _resolve_credentials() -> tuple[str, str]:
     return client_id, client_secret
 
 
+def _oauth_error(response: httpx.Response) -> str | None:
+    """Return the OAuth ``error`` code from a failed token response, if any."""
+    try:
+        return response.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+
+
 class TokenManager:
     """Manages WHOOP OAuth tokens with encryption"""
+
+    # Why the last refresh failed, when the user can act on it. Safe to show: never holds secrets.
+    auth_error: str | None = None
 
     def __init__(self):
         self.storage_path = TOKEN_STORAGE_PATH
@@ -210,9 +221,11 @@ class TokenManager:
 
         Behavior (M6 hardened):
         - 200 -> new tokens saved, dict returned.
-        - 401 / 400 (``invalid_grant``) -> stored tokens cleared and ``None``.
+        - 401 ``invalid_client`` -> ``None``, tokens kept, ``auth_error`` set.
+        - other 401 / 400 (``invalid_grant``) -> stored tokens cleared and ``None``.
         - 5xx / network error -> ``None`` without clearing stored tokens.
         """
+        self.auth_error = None
         try:
             client_id, client_secret = _resolve_credentials()
             if not client_id or not client_secret:
@@ -237,6 +250,15 @@ class TokenManager:
                 token_data = response.json()
                 self.save_tokens(token_data)
                 return token_data
+
+            # Wrong client ID / secret: a config mistake, so the stored login may still be good.
+            if status == 401 and _oauth_error(response) == "invalid_client":
+                self.auth_error = (
+                    "WHOOP rejected the client ID or secret; fix WHOOP_CLIENT_ID / "
+                    "WHOOP_CLIENT_SECRET and restart the server (saved login was kept)"
+                )
+                logger.error(self.auth_error)
+                return None
 
             # 401 / 400 → refresh token is dead; wipe stored creds so the
             # caller prompts for re-auth instead of looping.

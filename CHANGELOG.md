@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-23
+### Fixed
+- **A wrong client ID or secret no longer deletes the saved login.** WHOOP answers those with `invalid_client`, which the server treated like a dead refresh token. It now keeps the login, and `AUTH_FAILED` errors and `health_check` name `WHOOP_CLIENT_ID` / `WHOOP_CLIENT_SECRET` as the thing to fix. Rejected refresh tokens are still cleared.
+
 ## [0.9.1] - 2026-12-23
 ### Fixed
 - **MCP Registry publish failure.** The `server.json` description was 137 characters and the registry allows 100, so 0.9.0 reached PyPI but not the registry. Shortened it and added a test for the limit.

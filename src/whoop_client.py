@@ -31,7 +31,7 @@ from config import REQUEST_TIMEOUT, WHOOP_API_BASE
 try:
     from __version__ import __version__ as _CLIENT_VERSION  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - defensive fallback
-    _CLIENT_VERSION = "0.9.1"
+    _CLIENT_VERSION = "0.9.2"
 
 __all__ = [
     "AuthError",
@@ -284,7 +284,8 @@ class WhoopClient:
                             path, force_refresh=True, failed_token=failed_token
                         )
                     except AuthError:
-                        raise AuthError("AUTH_FAILED", 401, "authentication failed", path) from None
+                        message = self.token_manager.auth_error or "authentication failed"
+                        raise AuthError("AUTH_FAILED", 401, message, path) from None
                     retried_auth = True
                     _log("auth_retry_after_401", endpoint=path)
                     continue
@@ -344,7 +345,8 @@ class WhoopClient:
         else:
             token = await self.token_manager.get_valid_access_token_async()
         if not token:
-            raise AuthError("AUTH_FAILED", 0, "no valid access token", path)
+            message = self.token_manager.auth_error or "no valid access token"
+            raise AuthError("AUTH_FAILED", 0, message, path)
         return {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
