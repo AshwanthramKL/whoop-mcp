@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-23
+### Fixed
+- **MCP Registry publish failure.** The `server.json` description was 137 characters and the registry allows 100, so 0.9.0 reached PyPI but not the registry. Shortened it and added a test for the limit.
+
+### Changed
+- **Removed the macOS job from CI.** GitHub often failed to assign a macOS runner, which marked the whole run as failed even with every required job passing.
+
 ## [0.9.0] - 2026-12-21
 ### Added
 - **Deterministic health analytics engine (`src/whoop_analytics.py`).** Pure SQLite computation for personal baselines (including WHOOP v2 `step_count`), midnight-safe circular bedtime/waketime consistency, ACWR 7d/28d training load and HR zone distribution, recovery zone streaks, anomaly detection (recovery, HRV, RHR, skin temp, short sleep, high strain), and four Pearson + top/bottom-20% correlations (sleep → recovery, strain → next-day recovery, bedtime → HRV, steps → next-day recovery). Exposed as `get_whoop_trends` and `get_whoop_today` tools plus `whoop://analytics/today` and `whoop://analytics/trends/{days}` resources.

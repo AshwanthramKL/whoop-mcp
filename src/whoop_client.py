@@ -31,7 +31,7 @@ from config import REQUEST_TIMEOUT, WHOOP_API_BASE
 try:
     from __version__ import __version__ as _CLIENT_VERSION  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - defensive fallback
-    _CLIENT_VERSION = "0.9.0"
+    _CLIENT_VERSION = "0.9.1"
 
 __all__ = [
     "AuthError",

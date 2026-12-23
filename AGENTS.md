@@ -159,7 +159,7 @@ talking time-of-day with the user; use `*_utc` for math across records.
 Steps 1–6 are manual. Everything else auto-runs on tag push:
 
 - **CI** (`.github/workflows/ci.yml`): lint + mypy + pytest on
-  ubuntu+macos × py310/11/12, plus build validation.
+  ubuntu × py311/12/13, plus build validation.
 - **PyPI publish** (`.github/workflows/publish-pypi.yml`, job
   `publish-pypi`): builds sdist + wheel, runs `twine check`, uploads
   to PyPI via **trusted publishing OIDC** (no token in env, no

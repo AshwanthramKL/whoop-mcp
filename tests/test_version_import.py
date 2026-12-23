@@ -7,6 +7,7 @@ it (not hard-coded), and `pyproject.toml` should match.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,3 +39,9 @@ def test_pyproject_version_matches_version_module():
         f"pyproject.toml must contain {expected_line!r}; "
         f"update its version pin to match src/__version__.py"
     )
+
+
+def test_server_json_description_fits_registry_limit():
+    """The MCP Registry rejects descriptions over 100 chars, after PyPI has already published."""
+    server = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))
+    assert 1 <= len(server["description"]) <= 100
