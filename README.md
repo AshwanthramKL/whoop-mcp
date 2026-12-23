@@ -15,7 +15,7 @@ All records are mirrored into a local SQLite cache at
 except for the authenticated calls the server itself makes to the WHOOP
 v2 API (plus an optional PyPI update check in `health_check(live=True)`).
 
-Current version: **0.9.1** — see [CHANGELOG.md](./CHANGELOG.md).
+Current version: **0.9.2** — see [CHANGELOG.md](./CHANGELOG.md).
 
 > **Pre-1.0 status.** The API surface (tool names, response shapes, error
 > codes) is stabilizing but not frozen. Breaking changes may land in
@@ -536,7 +536,7 @@ call is respx-mocked so you can iterate offline.
 
 ## Versioning
 
-Current version: **0.9.1** (see `src/__version__.py`). Semantic
+Current version: **0.9.2** (see `src/__version__.py`). Semantic
 versioning. Full history: [CHANGELOG.md](./CHANGELOG.md).
 
 ## Credits

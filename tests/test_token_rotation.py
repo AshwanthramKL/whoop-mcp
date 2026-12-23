@@ -24,6 +24,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+import respx
 
 # We are going to manipulate the real TokenManager, bypassing the
 # autouse conftest patch.
@@ -279,3 +280,34 @@ async def test_force_refresh_dedupes_concurrent_callers(tmp_path):
 
     assert tokens == ["FRESH", "FRESH"]
     assert call_count["n"] == 1
+
+
+# --- 7. wrong client ID / secret -> login kept and the cause reported ---
+
+
+async def test_invalid_client_keeps_login_and_names_the_cause(tmp_path, monkeypatch):
+    """A config typo says nothing about the refresh token, so it must not delete it."""
+    import auth_manager
+    import whoop_mcp_server as server
+    from whoop_client import WhoopClient
+
+    monkeypatch.setattr(auth_manager, "TOKEN_STORAGE_PATH", str(tmp_path / "tokens.json"))
+    monkeypatch.setattr(auth_manager, "ENCRYPTION_KEY_FILE", str(tmp_path / ".encryption_key"))
+    monkeypatch.setattr(auth_manager, "WHOOP_CLIENT_ID", "typo-id")
+    monkeypatch.setattr(auth_manager, "WHOOP_CLIENT_SECRET", "sec")
+    client = WhoopClient()
+    tm = client.token_manager
+    tm.save_tokens({"access_token": "A", "refresh_token": "R", "expires_in": -60})
+    monkeypatch.setattr(server, "_whoop_client", client)
+    monkeypatch.setenv("WHOOP_UPDATE_CHECK", "false")
+
+    with respx.mock:
+        respx.post(auth_manager.OAUTH_REFRESH_URL).respond(401, json={"error": "invalid_client"})
+        profile = await server.get_whoop_profile(fresh=True)
+        health = await server.health_check(live=True)
+
+    assert tm.load_tokens()["refresh_token"] == "R"
+    assert profile["error"]["code"] == "AUTH_FAILED"
+    assert "WHOOP_CLIENT_ID" in profile["error"]["message"]
+    assert "WHOOP_CLIENT_ID" in health["checks"]["api_reachable"]["detail"]
+    assert "typo-id" not in str(profile) + str(health)
